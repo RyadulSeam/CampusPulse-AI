@@ -507,3 +507,24 @@ def test_secret_not_in_logs(auth_client, caplog):
             headers=AUTH,
         )
     assert TEST_KEY not in caplog.text
+def test_model_info_unavailable_when_signature_enforcement_configured_but_no_cryptography(monkeypatch, tmp_path):
+    """L3: When signature enforcement is configured but `cryptography` is missing,
+    verification is "unavailable" (fail-closed)."""
+    import api.main as main
+    
+    # Mock cryptography as missing
+    monkeypatch.setattr(main, "HAS_CRYPTOGRAPHY", False)
+    # Configure signature enforcement
+    monkeypatch.setattr(main, "ARTIFACT_MANIFEST_PUBLIC_KEY_PATH", tmp_path / "key.pem")
+    
+    # Manifest exists
+    manifest = {"regression": {"sha256": "0" * 64}}
+    manifest_path = tmp_path / "artifact_manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    monkeypatch.setattr(main, "ARTIFACT_MANIFEST_PATH", manifest_path)
+    
+    with TestClient(app, raise_server_exceptions=False) as c:
+        resp = c.get("/model-info")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["regression"]["artifact_status"] == "unavailable"
