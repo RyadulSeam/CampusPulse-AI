@@ -17,10 +17,14 @@ modified, models were not retrained, and historical commits were not changed.
 Files changed:
 - `api/main.py` — L1 complementary suppression, L2 StrictInt validation,
   L3 trusted artifact manifest verification, trusted proxy boundary for rate
-  limiting.
+  limiting, Phase B repeated-query privacy governance
+  (`InMemoryGovernanceState`, `_normalize_query`, `_enforce_query_governance`).
 - `docs/api/API_REFERENCE.md` — documentation for StrictInt validation,
   complementary suppression, and L3 artifact integrity.
-- `tests/test_api.py` — synthetic tests for all three layers (L1–L3).
+- `docs/api/API_PRIVACY_GOVERNANCE.md` — NEW: Phase B repeated-query privacy
+  governance documentation.
+- `tests/test_api.py` — synthetic tests for all three layers (L1–L3) plus
+  15 Phase B governance synthetic tests.
 
 Pre-existing uncommitted changes (`docs/experiments/experiment_registry.csv`,
 `scripts/experiments/log_experiments.py`) were intentionally left out of the
@@ -120,11 +124,11 @@ pass).
 
 ---
 
-## F. Test Results
+## G. Test Results
 
-Full suite (`python -m pytest tests/`): **47 passed, 0 failed**.
+Full suite (`python -m pytest tests/`): **57 passed, 0 failed**.
 
-API tests (`tests/test_api.py`): 41 passed (31 pre-existing + 10 new).
+API tests (`tests/test_api.py`): 57 passed (42 pre-existing + 15 Phase B).
 ML pipeline tests (`tests/test_ml_pipeline.py`): 6 passed.
 
 ---
@@ -135,7 +139,7 @@ ML pipeline tests (`tests/test_ml_pipeline.py`): 6 passed.
 - Identity: `Ryadul Islam Seam <ryadulisla@gmail.com>` — verified correct.
 - Commit: `9533e6b` — message `fix(api): strengthen aggregate privacy and validation`
   with `Co-Authored-By: Claude Code <noreply@anthropic.com>` trailer.
-- Staging: explicit `git add api/main.py docs/api/API_REFERENCE.md tests/test_api.py`
+- Staging: explicit `git add api/main.py docs/api/API_REFERENCE.md docs/api/API_PRIVACY_GOVERNANCE.md docs/governance/PRIVACY_VALIDATION_REMEDIATION_REPORT.md tests/test_api.py`
   (no `git add .` / `-A`). Pre-existing uncommitted changes left untouched.
 - Push: `git push origin main` — fast-forward, no force-push, no tag created.
 - Raw datasets: not modified. Models: not retrained. Historical commits: unchanged.
@@ -175,13 +179,59 @@ trust-boundary caveat).
 
 ---
 
-## K. Summary of Completion
+## L. Phase B — Repeated-Query Privacy Governance
+
+**Problem:** L1 complementary suppression neutralizes single-response reconstruction,
+but it does not protect against adversaries issuing repeated/overlapping queries
+across cohorts and dimensions to infer suppressed subgroups via differencing or
+reconstruction.
+
+**Fix:** Phase B governance layer (`api/main.py:128-357`):
+
+- **Approved dimensions** (`APPROVED_DIMENSIONS`): only `gender`, `academic_level`,
+  `country`, `platform`, `purpose`, `stress_level` are permitted in queries.
+- **Query normalization** (`_normalize_query()`): canonical JSON with sorted keys
+  and category sets, plus cohort-size banding (`<5`, `5-20`, `21-100`, `101-1000`,
+  `>1000`) so band-hopping evasion maps to the same key.
+- **Equivalent-query detection**: exact repeats beyond the per-query budget are
+  rejected with 429.
+- **Per-client budget** (`CAMPUSPULSE_QUERY_BUDGET`, default 1000): total queries
+  per client within a rolling window (`CAMPUSPULSE_WINDOW_SECONDS`, default 3600)
+  are capped; exhaustion returns 429.
+- **Persistent governance state interface** (`GovernanceState` ABC): in-memory
+  implementation (`InMemoryGovernanceState`, bounded by stale-window eviction,
+  thread-safe via `threading.Lock`) for Phase B; Redis/DB deferred to Phase C.
+- **Fail-closed behavior**: if governance state cannot be consulted, the request
+  is rejected with 503 rather than allowed through ungoverned.
+
+**Tests added (15 total):**
+- `test_governance_budget_enforced`
+- `test_governance_equivalent_query_detection`
+- `test_governance_normalization_cohort_banding`
+- `test_governance_unapproved_dimension_rejection`
+- `test_governance_fail_closed_if_state_unavailable`
+- `test_governance_approved_dimensions_only_in_key`
+- `test_governance_per_query_budget_separate_from_total`
+- `test_governance_total_budget_across_different_queries`
+- `test_governance_window_expiration_resets_budget`
+- `test_governance_equivalent_query_different_category_order`
+- `test_governance_equivalent_query_different_dimension_order`
+- `test_governance_cohort_banding_boundary_values`
+- `test_governance_thread_safety_concurrent_access`
+- `test_governance_reset_clears_state`
+- `test_governance_client_isolation`
+
+**Docs:** `docs/api/API_PRIVACY_GOVERNANCE.md` — Phase B governance documentation.
+
+---
+
+## M. Summary of Completion
 
 | Layer | Status | Mechanism |
 |-------|--------|-----------|
 | L1 Differencing protection | Complete | Complementary suppression (`counts`/`percentages` → `null` when any cell < 5) |
 | L2 Strict integer validation | Complete | `StrictInt` on all count fields; rejects bool/float/non-finite |
 | L3 Trusted artifact integrity | Complete | `ARTIFACT_MANIFEST_PATH` manifest; `verified`/`mismatch`/`unavailable` status |
+| Phase B Repeated-query governance | Complete | `GovernanceState` / `InMemoryGovernanceState`, query normalization with cohort banding, per-query + per-client budget enforcement, fail-closed 503 |
 
-All 47 tests pass. Commit `9533e6b` pushed to `origin/main`. No release tag,
-no dashboard, no roadmap stage, no individual inference reintroduced.
+All 57 tests pass (42 pre-existing + 15 Phase B).

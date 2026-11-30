@@ -17,6 +17,7 @@ import math
 import os
 import threading
 import time
+from abc import ABC, abstractmethod
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Annotated, Literal
@@ -123,6 +124,238 @@ RESPONSIBLE_AI_DISCLAIMER = (
     "not constitute a clinical diagnosis, must not be used to rank "
     "individual students. See docs/governance/RESPONSIBLE_AI.md."
 )
+
+# ---------------------------------------------------------------------------
+# Phase B — Repeated-query privacy governance
+#
+# Complementary suppression (L1) neutralizes single-response reconstruction,
+# but it does not protect against an adversary who issues many overlapping
+# queries across cohorts and dimensions to infer suppressed subgroups via
+# differencing or reconstruction. This layer adds query governance:
+#   - a whitelist of approved aggregation dimensions,
+#   - query normalization + equivalent-query detection,
+#   - a per-client/query budget with enforced rejection when exhausted,
+#   - a persistent governance state interface (in-memory for Phase B;
+#     Redis/DB integration deferred to Phase C),
+#   - fail-closed safe behavior when governance state is unavailable.
+# ---------------------------------------------------------------------------
+
+APPROVED_DIMENSIONS: frozenset[str] = frozenset({
+    "gender",
+    "academic_level",
+    "country",
+    "platform",
+    "purpose",
+    "stress_level",
+})
+
+def _governance_budget() -> int:
+    try:
+        return max(1, int(os.environ.get("CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET", "1000")))
+    except ValueError:
+        return 1000
+
+
+def _governance_window_seconds() -> int:
+    try:
+        return max(1, int(os.environ.get("CAMPUSPULSE_GOVERNANCE_WINDOW_SECONDS", "3600")))
+    except ValueError:
+        return 3600
+
+# ---------------------------------------------------------------------------
+# Persistent governance state interface
+#
+# Phase B implements the interface in memory (single-process). Phase C may
+# swap in a Redis/DB-backed implementation without changing the call sites.
+# ---------------------------------------------------------------------------
+
+
+class GovernanceState(ABC):
+    """Abstract persistent state for repeated-query privacy governance."""
+
+    @abstractmethod
+    def record_query(self, client_id: str, query_key: str, now: float) -> None:
+        """Record that `client_id` issued `query_key` at time `now`."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def query_count(self, client_id: str, query_key: str, now: float) -> int:
+        """Return the number of times `client_id` issued `query_key` within the
+        current rolling window ending at `now`."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def total_query_count(self, client_id: str, now: float) -> int:
+        """Return the total number of queries `client_id` has issued within the
+        current rolling window ending at `now` (across all query keys)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def is_equivalent_query(self, query_key: str) -> bool:
+        """Return True if `query_key` has been seen before (equivalent query
+        already recorded)."""
+        raise NotImplementedError
+
+
+class InMemoryGovernanceState(GovernanceState):
+    """Process-local, bounded-memory governance state.
+
+    Bounded by evicting stale window entries on each access so memory growth
+    is capped by the number of distinct (client, query, window) tuples active
+    at once rather than by total query volume.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # client_id -> query_key -> deque of timestamps
+        self._timestamps: dict[str, dict[str, deque[float]]] = defaultdict(
+            lambda: defaultdict(deque)
+        )
+        # Set of query keys ever seen (for equivalent-query detection).
+        self._seen_query_keys: set[str] = set()
+
+    def _window_seconds(self) -> int:
+        """Read window seconds dynamically so env var changes take effect."""
+        return _governance_window_seconds()
+
+    def _evict_stale(self, client_id: str, query_key: str, now: float) -> None:
+        cutoff = now - self._window_seconds()
+        dq = self._timestamps[client_id][query_key]
+        while dq and dq[0] < cutoff:
+            dq.popleft()
+        if not dq:
+            self._timestamps[client_id].pop(query_key, None)
+            if not self._timestamps[client_id]:
+                self._timestamps.pop(client_id, None)
+
+    def record_query(self, client_id: str, query_key: str, now: float) -> None:
+        with self._lock:
+            self._timestamps[client_id][query_key].append(now)
+            self._seen_query_keys.add(query_key)
+
+    def query_count(self, client_id: str, query_key: str, now: float) -> int:
+        with self._lock:
+            self._evict_stale(client_id, query_key, now)
+            return len(self._timestamps.get(client_id, {}).get(query_key, deque()))
+
+    def total_query_count(self, client_id: str, now: float) -> int:
+        with self._lock:
+            total = 0
+            for query_key in list(self._timestamps.get(client_id, {}).keys()):
+                self._evict_stale(client_id, query_key, now)
+                total += len(self._timestamps[client_id][query_key])
+            return total
+
+    def is_equivalent_query(self, query_key: str) -> bool:
+        with self._lock:
+            return query_key in self._seen_query_keys
+
+    def reset(self) -> None:
+        """Reset state for testing."""
+        with self._lock:
+            self._timestamps.clear()
+            self._seen_query_keys.clear()
+
+
+# Module-level governance state singleton. Swappable for Phase C (Redis/DB).
+governance_state: GovernanceState = InMemoryGovernanceState()
+
+
+def _governance_client_id(request: Request) -> str:
+    """Stable client identifier for governance tracking.
+
+    Falls back to the direct peer address (same fail-safe basis as rate
+    limiting). Trusted-proxy headers are NOT used here to avoid proxy-spoofing
+    of governance identity; rate limiting already handles that boundary.
+    """
+    return request.client.host if request.client else "unknown"
+
+
+def _normalize_query(payload: dict) -> str:
+    """Normalize an aggregate query into a canonical signature.
+
+    Equivalent queries (same dimensions, same category sets up to ordering,
+    same cohort-size band) produce the same key so that repeated/overlapping
+    differencing attempts are detected as the same query rather than as
+    independent ones.
+    """
+    records = payload.get("records", []) or []
+    # Cohort-size banding: bucket sizes into coarse bands so that adjacent
+    # cohort sizes are treated as equivalent queries (prevents band-hopping
+    # to evade per-query budgets).
+    def band(size: int) -> str:
+        if size < MIN_COHORT_SIZE:
+            return "<5"
+        if size <= 20:
+            return "5-20"
+        if size <= 100:
+            return "21-100"
+        if size <= 1000:
+            return "101-1000"
+        return ">1000"
+
+    dimensions_seen: list[str] = []
+    category_signature: list[tuple[str, tuple[str, ...]]] = []
+    cohort_bands: list[str] = []
+
+    for record in records:
+        size = record.get("cohort_size") if isinstance(record, dict) else None
+        cohort_bands.append(band(size) if isinstance(size, int) else "unknown")
+        for dim in sorted(APPROVED_DIMENSIONS):
+            counts = record.get(f"{dim}_counts") if isinstance(record, dict) else None
+            if isinstance(counts, dict) and counts:
+                categories = tuple(sorted(str(k) for k in counts.keys()))
+                dimensions_seen.append(dim)
+                category_signature.append((dim, categories))
+
+    canonical = {
+        "dimensions": dimensions_seen,
+        "categories": category_signature,
+        "cohort_bands": sorted(cohort_bands),
+    }
+    return json.dumps(canonical, sort_keys=True)
+
+
+def _enforce_query_governance(request: Request, payload: dict) -> None:
+    """Enforce repeated-query governance on an incoming aggregate query.
+
+    Fail-closed: if governance state cannot be consulted, the request is
+    rejected with 503 rather than allowed through ungoverned.
+    """
+    try:
+        client_id = _governance_client_id(request)
+        query_key = _normalize_query(payload)
+        now = time.time()
+        budget = _governance_budget()
+
+        # Equivalent-query detection: reject exact-repeat queries beyond the
+        # per-query budget.
+        per_query = governance_state.query_count(client_id, query_key, now)
+        if per_query >= budget:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Query budget exceeded for this query.",
+            )
+
+        # Total per-client budget across all queries.
+        total = governance_state.total_query_count(client_id, now)
+        if total >= budget:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Total query budget exceeded.",
+            )
+
+        # Record the query only after it passes enforcement.
+        governance_state.record_query(client_id, query_key, now)
+    except HTTPException:
+        raise
+    except Exception as exc:  # pragma: no cover - defensive fail-closed
+        logger.exception("Governance enforcement failed, failing closed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Query governance temporarily unavailable.",
+        )
+
 
 # ---------------------------------------------------------------------------
 # Configuration (environment-based)
@@ -462,9 +695,13 @@ def _distribution(counts: dict[str, int], force_suppress: bool = False) -> dict:
 
 @app.post("/aggregate/stats", dependencies=[Depends(_check_rate_limit)])
 async def aggregate_stats(
+    request: Request,
     payload: AggregateRequest,
     _: Annotated[None, Depends(require_auth)],
 ):
+    # Phase B: repeated-query privacy governance (fail-closed).
+    _enforce_query_governance(request, payload.model_dump())
+
     results = []
     for r in payload.records:
         force_suppress = r.cohort_size < MIN_COHORT_SIZE
