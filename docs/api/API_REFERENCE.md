@@ -92,10 +92,13 @@ supplied aggregate totals.
 
 **Suppression rules:**
 - If `cohort_size < 5`, all subgroup distributions return
-  `{"suppressed": true, "reason": "cohort size below minimum threshold (n < 5)"}`.
-- If `cohort_size >= 5` but an individual category count `< 5`, that category
-  is omitted entirely from `counts` and `percentages` (not returned through
-  alternate fields).
+  `{"suppressed": true, "reason": "cohort size below minimum threshold (n < 5)"}`,
+  with `counts` and `percentages` set to `null`.
+- If `cohort_size >= 5` but an individual category count `< 5`, complementary
+  suppression applies: `counts` and `percentages` for that dimension are
+  `null` (`suppressed: true`). This prevents recovering a suppressed count as
+  `cohort_size - sum(exposed_counts)`, which is a differencing/reconstruction
+  attack.
 
 ### Removed endpoints
 `/predict/regression`, `/predict/classification`, and `/predict/batch` are
@@ -151,10 +154,10 @@ curl -H "Authorization: Bearer $CAMPUSPULSE_API_KEY" \
 
 - **Unexpected fields rejected** (`extra="forbid"`). Student identifiers,
   names, or any field not in the schema cause HTTP 422.
-- **Counts** must be non-negative integers.
+- **Counts** must be strict non-negative integers (no booleans, no floats).
 - **Aggregate totals** must be finite, non-negative numbers. NaN and ±Infinity
   are rejected.
-- **`cohort_size`** must be an integer in `[1, 10000]`.
+- **`cohort_size`** must be a strict integer in `[1, 10000]`.
 - Categorical count keys are not restricted to the documented domains (a caller
   may supply any category label in a count map); the API does not validate
   category *names* because counts are pre-aggregated and no inference is run.
@@ -182,21 +185,38 @@ filesystem paths are never returned.
 
 ---
 
-## 7. Model Artifact Integrity
+## 7. Model Artifact Integrity (L3)
 
 The API does not load model artifacts (no inference). `/model-info` reports:
 - artifact presence,
-- SHA-256 checksum of each artifact (for out-of-band comparison against a
-  trusted manifest).
+- SHA-256 checksum of each artifact (`artifact_sha256`),
+- the expected hash from the trusted manifest (`artifact_expected_sha256`),
+- verification status (`artifact_status`): `"verified"`, `"mismatch"`, or
+  `"unavailable"`.
+
+Verification relies on a trusted manifest provisioned at
+`MODELS_DIR/artifact_manifest.json` (see `ARTIFACT_MANIFEST_PATH`). The manifest
+is a deployment-controlled trust anchor: it must be provisioned and protected
+independently of the model artifacts it describes. A manifest stored beside the
+artifacts and freely replaceable together with them does NOT provide an
+independent trust anchor. When the manifest is absent or does not cover an
+artifact, verification is reported as `"unavailable"` (never as a pass).
 
 > **Security note:** The training workflow loads `.joblib` artifacts via
 > `joblib.load`, which uses pickle. Only load artifacts from trusted,
 > integrity-verified sources. The API never loads artifacts from
 > user-controlled paths.
 
-Expected checksums are not hardcoded in the API because they are not yet
-anchored in a signed manifest. Operators should record the reported SHA-256
-values in a trusted deployment manifest and verify them in CI/CD.
+Example manifest (`models/artifact_manifest.json`):
+```json
+{
+  "regression": { "sha256": "<sha256 of extra_trees_regressor.joblib>" },
+  "classification": { "sha256": "<sha256 of extra_trees_classifier.joblib>" }
+}
+```
+
+Operators should generate this manifest from integrity-verified artifacts and
+provision it separately from the model files.
 
 ---
 

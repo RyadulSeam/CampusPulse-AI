@@ -8,6 +8,7 @@ Responsible AI guarantees, and security/error handling.
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -261,18 +262,18 @@ def test_small_cohort_suppressed(client):
 
 
 def test_small_subgroup_suppressed(client):
-    # cohort_size >= 5 but one category has count < 5 -> that category is
-    # suppressed (omitted), not returned through alternate fields.
+    # cohort_size >= 5 but one category has count < 5 -> complementary
+    # suppression withholds the whole dimension (counts/percentages None) so
+    # the suppressed mass cannot be recovered via cohort_size - sum(exposed).
     cohort = _valid_cohort(
         cohort_size=10,
         gender_counts={"Male": 8, "Female": 2},
     )
     resp = client.post("/aggregate/stats", json={"records": [cohort]})
     body = resp.json()
-    assert body["gender"]["suppressed"] is False
-    assert "Male" in body["gender"]["counts"]
-    assert "Female" not in body["gender"]["counts"]
-    assert "Female" not in body["gender"]["percentages"]
+    assert body["gender"]["suppressed"] is True
+    assert body["gender"]["counts"] is None
+    assert body["gender"]["percentages"] is None
 
 
 def test_no_student_identifier_exposure(client):
@@ -292,6 +293,159 @@ def test_no_row_level_data_returned(client):
     # No list of per-student rows.
     for key in ("rows", "records", "students", "individual"):
         assert key not in body
+
+
+# ---------------------------------------------------------------------------
+# Privacy / differencing protection (L1) synthetic tests
+# ---------------------------------------------------------------------------
+def test_complementary_suppression_prevents_reconstruction(client):
+    """L1: A suppressed subgroup count must not be recoverable via cohort_size
+    minus exposed counts. Complementary suppression withholds the cohort total
+    (counts/percentages are None) when any category is suppressed."""
+    cohort = _valid_cohort(
+        cohort_size=10,
+        gender_counts={"Male": 8, "Female": 2},
+    )
+    resp = client.post("/aggregate/stats", json={"records": [cohort]})
+    assert resp.status_code == 200
+    body = resp.json()
+    # Complementary suppression: withheld counts/percentages prevent
+    # recovering "Female" as cohort_size - sum(exposed_counts).
+    assert body["gender"]["suppressed"] is True
+    assert body["gender"]["counts"] is None
+    assert body["gender"]["percentages"] is None
+
+
+def test_repeated_overlapping_queries_no_individual_inference(client):
+    """L1: The API returns only aggregate stats from caller-supplied counts.
+    No per-student rows or individual predictions are ever emitted, so
+    repeated/overlapping queries cannot reconstruct individual records."""
+    cohort = _valid_cohort()
+    resp = client.post("/aggregate/stats", json={"records": [cohort] * 3})
+    body = resp.json()
+    assert body["cohort_count"] == 3
+    assert body["cohorts"][0]["gender"]["suppressed"] is False
+    # No row-level data, no individual predictions.
+    for key in ("rows", "students", "individual", "predictions", "mental_health_score"):
+        assert key not in body
+
+
+def test_cohort_size_below_threshold_full_suppression(client):
+    """L1: cohort_size < MIN_COHORT_SIZE suppresses all subgroup distributions."""
+    cohort = _valid_cohort(cohort_size=3, gender_counts={"Male": 2, "Female": 1})
+    resp = client.post("/aggregate/stats", json={"records": [cohort]})
+    body = resp.json()
+    assert body["gender"]["suppressed"] is True
+    assert body["gender"]["counts"] is None
+    assert body["gender"]["percentages"] is None
+    assert body["academic_level"]["suppressed"] is True
+
+
+# ---------------------------------------------------------------------------
+# Validation hardening (L2) synthetic tests
+# ---------------------------------------------------------------------------
+def test_boolean_cohort_size_rejected(client):
+    """L2: StrictInt must reject bool for cohort_size (bool is not a true int)."""
+    cohort = _valid_cohort(cohort_size=True)
+    resp = client.post("/aggregate/stats", json={"records": [cohort]})
+    assert resp.status_code == 422
+
+
+def test_boolean_count_rejected(client):
+    """L2: StrictInt must reject bool for category counts."""
+    cohort = _valid_cohort(gender_counts={"Male": True})
+    resp = client.post("/aggregate/stats", json={"records": [cohort]})
+    assert resp.status_code == 422
+
+
+def test_float_cohort_size_rejected(client):
+    """L2: StrictInt must reject float for cohort_size."""
+    cohort = _valid_cohort(cohort_size=10.5)
+    resp = client.post("/aggregate/stats", json={"records": [cohort]})
+    assert resp.status_code == 422
+
+
+def test_non_finite_totals_rejected_via_raw_json(client):
+    """L2/L1-adjacent: raw Infinity/NaN totals must be rejected with 422."""
+    raw = '{"records": [{"cohort_size": 10, "total_usage_hours": Infinity}]}'
+    resp = client.post(
+        "/aggregate/stats",
+        content=raw.encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 422
+
+    raw = '{"records": [{"cohort_size": 10, "total_usage_hours": NaN}]}'
+    resp = client.post(
+        "/aggregate/stats",
+        content=raw.encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Artifact integrity (L3) synthetic tests
+# ---------------------------------------------------------------------------
+def test_model_info_reports_artifact_status(client):
+    """L3: /model-info reports artifact presence, SHA-256, expected hash,
+    and verification status from the trusted manifest."""
+    resp = client.get("/model-info")
+    assert resp.status_code == 200
+    body = resp.json()
+    for model_key in ("regression", "classification"):
+        model = body[model_key]
+        assert "artifact_present" in model
+        assert "artifact_sha256" in model
+        assert "artifact_expected_sha256" in model
+        assert "artifact_status" in model
+        assert model["artifact_status"] in ("verified", "mismatch", "unavailable")
+
+
+def test_model_info_mismatch_when_manifest_tampered(monkeypatch, tmp_path):
+    """L3: When the trusted manifest lists a hash that does not match the
+    artifact, /model-info reports status "mismatch"."""
+    import api.main as main
+
+    # Build a manifest with a deliberately wrong hash for regression.
+    wrong_hash = "0" * 64
+    manifest = {"regression": {"sha256": wrong_hash}}
+    manifest_path = tmp_path / "artifact_manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+
+    # Point the module's manifest path at our tampered manifest.
+    orig_path = main.ARTIFACT_MANIFEST_PATH
+    main.ARTIFACT_MANIFEST_PATH = manifest_path
+    try:
+        with TestClient(app, raise_server_exceptions=False) as c:
+            resp = c.get("/model-info")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["regression"]["artifact_status"] == "mismatch"
+        assert body["regression"]["artifact_expected_sha256"] == wrong_hash
+        assert body["regression"]["artifact_sha256"] != wrong_hash
+    finally:
+        main.ARTIFACT_MANIFEST_PATH = orig_path
+
+
+def test_model_info_unavailable_when_no_manifest(monkeypatch, tmp_path):
+    """L3: When no trusted manifest exists, verification is "unavailable"."""
+    import api.main as main
+
+    orig_path = main.ARTIFACT_MANIFEST_PATH
+    empty_dir = tmp_path / "no_manifest"
+    empty_dir.mkdir()
+    main.ARTIFACT_MANIFEST_PATH = empty_dir / "artifact_manifest.json"
+    try:
+        with TestClient(app, raise_server_exceptions=False) as c:
+            resp = c.get("/model-info")
+        assert resp.status_code == 200
+        body = resp.json()
+        for model_key in ("regression", "classification"):
+            assert body[model_key]["artifact_status"] == "unavailable"
+            assert body[model_key]["artifact_expected_sha256"] is None
+    finally:
+        main.ARTIFACT_MANIFEST_PATH = orig_path
 
 
 # ---------------------------------------------------------------------------

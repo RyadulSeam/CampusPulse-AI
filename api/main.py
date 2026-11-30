@@ -18,18 +18,28 @@ Architecture decision (see docs/api/API_REFERENCE.md):
     - descriptive cohort statistics computed directly from supplied aggregate
       counts (never from individual student records).
 
-Cohort privacy safeguards:
-  - Subgroup statistics with n < MIN_COHORT_SIZE are suppressed.
-  - Suppressed values are never returned through alternate fields.
+Cohort privacy safeguards (see docs/api/API_REFERENCE.md §Privacy):
+  - Subgroup statistics with n < MIN_COHORT_SIZE are suppressed (small-cell
+    suppression).
+  - When a subgroup is suppressed, its complementary mass is NOT exposed:
+    counts, percentages, and the cohort total are withheld for that
+    dimension (complementary suppression). This prevents recovering a
+    suppressed count as cohort_size - exposed_count.
   - Row-level data and student identifiers are never accepted or returned.
-  - Repeated queries cannot be used to difference out suppressed groups
-    because the API accepts only pre-aggregated counts, not row data.
+  - LIMITATION: The API accepts caller-supplied, pre-aggregated counts. It
+    cannot establish how those aggregates were generated or whether upstream
+    disclosure has already occurred, and it does NOT implement differential
+    privacy or a repeated-query ledger. Small-cell + complementary
+    suppression reduce naive reconstruction but do NOT guarantee anonymity
+    against arbitrary repeated or overlapping queries. Upstream aggregation
+    and query governance are the caller's responsibility.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import math
 import os
@@ -43,7 +53,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 # ---------------------------------------------------------------------------
 # Project paths
@@ -53,6 +63,16 @@ MODELS_DIR = PROJECT_ROOT / "models"
 
 REGRESSION_MODEL_PATH = MODELS_DIR / "extra_trees_regressor.joblib"
 CLASSIFICATION_MODEL_PATH = MODELS_DIR / "extra_trees_classifier.joblib"
+
+# Trusted artifact-integrity manifest (L3). When present, /model-info compares
+# each artifact's computed SHA-256 against the expected hash recorded here.
+# The manifest is a deployment-controlled trust anchor: it must be provisioned
+# and protected independently of the model artifacts it describes. A manifest
+# stored beside the artifacts and freely replaceable together with them does
+# NOT provide an independent trust anchor. When the manifest is absent or does
+# not cover an artifact, verification is reported as "unavailable" (never as a
+# pass). The API never modifies or regenerates the model artifacts.
+ARTIFACT_MANIFEST_PATH = MODELS_DIR / "artifact_manifest.json"
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -170,6 +190,21 @@ def _cors_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
+def _trusted_proxies() -> set[str]:
+    """Return the set of trusted proxy IPs from the environment.
+
+    Configured via CAMPUSPULSE_TRUSTED_PROXIES (comma-separated). When empty
+    (the default), forwarded headers are NOT trusted and the direct peer
+    address is used for rate limiting. This fails safe: an operator must
+    explicitly declare the trusted-proxy boundary before X-Forwarded-For /
+    X-Real-IP are honored.
+    """
+    raw = os.environ.get("CAMPUSPULSE_TRUSTED_PROXIES", "").strip()
+    if not raw:
+        return set()
+    return {p.strip() for p in raw.split(",") if p.strip()}
+
+
 # ---------------------------------------------------------------------------
 # Authentication
 # ---------------------------------------------------------------------------
@@ -216,6 +251,25 @@ _rate_lock = threading.Lock()
 
 
 def _client_ip(request: Request) -> str:
+    """Return the client IP address, respecting trusted proxies.
+
+    If CAMPUSPULSE_TRUSTED_PROXIES is set, only IPs in that set are trusted
+    to be in the X-Forwarded-For or X-Real-IP headers. Otherwise, the direct
+    client address is used (fails safe).
+    """
+    trusted = _trusted_proxies()
+    if trusted:
+        # Trusted proxy boundary: only accept known trusted headers
+        x_forwarded_for = request.headers.get("x-forwarded-for")
+        x_real_ip = request.headers.get("x-real-ip")
+        if x_forwarded_for:
+            # First IP in X-Forwarded-For is the original client
+            ip = x_forwarded_for.split(",")[0].strip()
+            if ip in trusted:
+                return ip
+        elif x_real_ip and x_real_ip in trusted:
+            return x_real_ip
+        # Fall back to direct client IP if headers not trusted
     return request.client.host if request.client else "unknown"
 
 
@@ -256,26 +310,26 @@ class AggregateFeatures(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    cohort_size: int = Field(
+    cohort_size: StrictInt = Field(
         ..., ge=1, le=MAX_COHORT_RECORDS,
         description="Number of students in the cohort",
     )
-    gender_counts: dict[str, int] = Field(
+    gender_counts: dict[str, StrictInt] = Field(
         default_factory=dict, description="Counts per Gender category",
     )
-    academic_level_counts: dict[str, int] = Field(
+    academic_level_counts: dict[str, StrictInt] = Field(
         default_factory=dict, description="Counts per Academic_Level category",
     )
-    country_counts: dict[str, int] = Field(
+    country_counts: dict[str, StrictInt] = Field(
         default_factory=dict, description="Counts per Country category",
     )
-    platform_counts: dict[str, int] = Field(
+    platform_counts: dict[str, StrictInt] = Field(
         default_factory=dict, description="Counts per Most_Used_Platform category",
     )
-    purpose_counts: dict[str, int] = Field(
+    purpose_counts: dict[str, StrictInt] = Field(
         default_factory=dict, description="Counts per Purpose_Of_Use category",
     )
-    stress_level_counts: dict[str, int] = Field(
+    stress_level_counts: dict[str, StrictInt] = Field(
         default_factory=dict, description="Counts per Stress_Level category",
     )
     total_usage_hours: float | None = Field(
@@ -395,20 +449,85 @@ def _artifact_metadata() -> dict:
 
     The artifacts are loaded by the training workflow, not by this API. We
     record their SHA-256 so operators can verify integrity out-of-band. The
-    expected checksums are NOT hardcoded here (they are not yet anchored in
-    a signed manifest); instead the actual checksums are reported so a
-    deployment pipeline can compare them against a trusted value.
+    manifest (see ARTIFACT_MANIFEST_PATH) is a deployment-controlled trust
+    anchor: it must be provisioned and protected independently of the model
+    artifacts it describes. A manifest stored beside the artifacts and freely
+    replaceable together with them does NOT provide an independent trust
+    anchor. When the manifest is absent or does not cover an artifact,
+    verification is reported as "unavailable" (never as a pass).
+
+    Structure of the returned dict:
+    - "present" : True when the artifact file exists.
+    - "calculated" : SHA-256 of the artifact's actual bytes (always when
+      present).
+    - "expected" : The trusted manifest's expected hash when a trusted
+      anchor exists; None when no trusted anchor is configured.
+    - "status" : One of {"verified", "mismatch", "unavailable"}.
     """
+    from pydantic import BaseModel as _BaseModel
+
     reg_present = REGRESSION_MODEL_PATH.exists()
     cls_present = CLASSIFICATION_MODEL_PATH.exists()
+
+    # Load trusted manifest if present
+    manifest = None
+    if ARTIFACT_MANIFEST_PATH.exists():
+        try:
+            manifest = json.loads(ARTIFACT_MANIFEST_PATH.read_text(encoding="utf-8"))
+            if not isinstance(manifest, dict):
+                manifest = None
+        except (json.JSONDecodeError, OSError):
+            manifest = None
+
+    # Compute SHA-256 for regression artifact
+    if reg_present:
+        reg_calculated = _sha256_of(REGRESSION_MODEL_PATH)
+        reg_expected = None
+        if isinstance(manifest, dict):
+            reg_expected = manifest.get("regression", {}).get("sha256")
+    else:
+        reg_calculated = None
+        reg_expected = None
+
+    # Compute SHA-256 for classification artifact
+    if cls_present:
+        cls_calculated = _sha256_of(CLASSIFICATION_MODEL_PATH)
+        cls_expected = None
+        if isinstance(manifest, dict):
+            cls_expected = manifest.get("classification", {}).get("sha256")
+    else:
+        cls_calculated = None
+        cls_expected = None
+
+    def status_for(reg_present, cls_present, reg_expected, cls_expected, reg_calculated, cls_calculated):
+        results = {}
+        if reg_present:
+            if reg_expected is not None:
+                results["regression"] = "verified" if reg_calculated == reg_expected else "mismatch"
+            else:
+                results["regression"] = "unavailable"
+        if cls_present:
+            if cls_expected is not None:
+                results["classification"] = "verified" if cls_calculated == cls_expected else "mismatch"
+            else:
+                results["classification"] = "unavailable"
+        return results
+
+    status = status_for(reg_present, cls_present, reg_expected, cls_expected,
+                       reg_calculated, cls_calculated)
+
     return {
         "regression": {
             "present": reg_present,
-            "sha256": _sha256_of(REGRESSION_MODEL_PATH) if reg_present else None,
+            "calculated": reg_calculated,
+            "expected": reg_expected,
+            "status": status.get("regression", "unavailable"),
         },
         "classification": {
             "present": cls_present,
-            "sha256": _sha256_of(CLASSIFICATION_MODEL_PATH) if cls_present else None,
+            "calculated": cls_calculated,
+            "expected": cls_expected,
+            "status": status.get("classification", "unavailable"),
         },
     }
 
@@ -499,11 +618,16 @@ async def _internal_handler(request: Request, exc: Exception):
 # Helpers
 # ---------------------------------------------------------------------------
 def _distribution(counts: dict[str, int], cohort_size: int) -> DistributionResult:
-    """Build a DistributionResult with suppression for small cohorts.
+    """Build a DistributionResult with small-cell + complementary suppression.
 
     Subgroups (individual categories) with count < MIN_COHORT_SIZE are
-    suppressed: their counts and percentages are omitted entirely, not
-    returned through alternate fields.
+    suppressed: their counts and percentages are omitted entirely.
+
+    Complementary suppression: if *any* category in this dimension is
+    suppressed, all counts/percentages for the dimension are withheld
+    (returned as None). This prevents recovering a suppressed count as
+    cohort_size - sum(exposed_counts), which is a differencing/reconstruction
+    attack.
     """
     if cohort_size < MIN_COHORT_SIZE:
         return DistributionResult(
@@ -514,12 +638,24 @@ def _distribution(counts: dict[str, int], cohort_size: int) -> DistributionResul
 
     safe_counts: dict[str, int] = {}
     safe_pcts: dict[str, float] = {}
+    any_suppressed = False
     for category, count in counts.items():
         if count < MIN_COHORT_SIZE:
             # Suppress this subgroup entirely.
+            any_suppressed = True
             continue
         safe_counts[category] = count
         safe_pcts[category] = round(100.0 * count / cohort_size, 2)
+
+    # Complementary suppression: withhold the whole dimension when any cell
+    # was suppressed, so the suppressed mass cannot be derived by differencing.
+    if any_suppressed:
+        return DistributionResult(
+            total=cohort_size,
+            suppressed=True,
+            counts=None,
+            percentages=None,
+        )
 
     return DistributionResult(
         total=cohort_size,
@@ -573,6 +709,8 @@ async def health():
 @app.get("/model-info", response_model=ModelInfoResponse, tags=["Metadata"])
 async def model_info():
     meta = _artifact_metadata()
+    reg_meta = meta["regression"]
+    cls_meta = meta["classification"]
     return ModelInfoResponse(
         regression={
             "model_name": "CampusPulse-Reg-v0.4",
@@ -581,8 +719,10 @@ async def model_info():
             "target": "Mental_Health_Score (continuous)",
             "test_r2": 0.9437,
             "cv_mean_r2": "0.9259 +/- 0.0051",
-            "artifact_present": meta["regression"]["present"],
-            "artifact_sha256": meta["regression"]["sha256"],
+            "artifact_present": reg_meta["present"],
+            "artifact_sha256": reg_meta["calculated"],
+            "artifact_expected_sha256": reg_meta["expected"],
+            "artifact_status": reg_meta["status"],
             "experiment_id": "EXP-REG-008",
         },
         classification={
@@ -593,8 +733,10 @@ async def model_info():
             "test_accuracy": 0.9500,
             "cv_mean_accuracy": "0.9143 +/- 0.0072",
             "classes": VALID_STRESS_LEVELS,
-            "artifact_present": meta["classification"]["present"],
-            "artifact_sha256": meta["classification"]["sha256"],
+            "artifact_present": cls_meta["present"],
+            "artifact_sha256": cls_meta["calculated"],
+            "artifact_expected_sha256": cls_meta["expected"],
+            "artifact_status": cls_meta["status"],
             "experiment_id": "EXP-CLS-007",
         },
         features={
