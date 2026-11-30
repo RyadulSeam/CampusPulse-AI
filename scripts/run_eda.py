@@ -5,9 +5,10 @@ Reproducible EDA Script
 """
 
 import pathlib
-import numpy as np
-import pandas as pd
+import sys
+
 import matplotlib.pyplot as plt
+import pandas as pd
 import seaborn as sns
 from scipy import stats
 
@@ -284,4 +285,4 @@ print("\n" + "=" * 70)
 print("STAGE 3 EDA COMPLETED SUCCESSFULLY")
 print("=" * 70)
 print(f"\nFigures saved to: {FIGURES_DIR}")
-print(f"Total figures generated: 6")
+print("Total figures generated: 6")

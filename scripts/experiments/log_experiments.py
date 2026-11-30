@@ -1,5 +1,6 @@
-import pathlib
 import csv
+import pathlib
+import sys
 
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
 REGISTRY_PATH = PROJECT_ROOT / "docs" / "experiments" / "experiment_registry.csv"
