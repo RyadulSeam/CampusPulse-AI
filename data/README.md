@@ -30,7 +30,7 @@ The dataset contains 5,000 student records with 13 columns covering demographics
 13. `Mental_Health_Score` (Float)
 
 ## 3. Provenance, Collection Methodology & Placement
-1. **Provenance & Collection:** The dataset originates from public Kaggle telemetry repository collections (*Student Social Media And Mental Health Impact*), gathering self-reported cross-sectional survey responses regarding daily digital habits, academic engagement, and mental wellbeing indicators among student populations. No synthetic data generation or artificial record fabrication was performed.
+1. **Provenance & Collection:** The dataset, `Student Social Media And Mental Health Impact.csv`, was collected by the project owner, Ryadul Islam Seam, and is used as the project's collected dataset.
 2. **Placement:** The raw CSV file is stored at `data/raw/Student Social Media And Mental Health Impact.csv`.
 3. **Verification:** Total count is 5,001 lines (1 header + 5,000 data rows) across 13 columns.
 

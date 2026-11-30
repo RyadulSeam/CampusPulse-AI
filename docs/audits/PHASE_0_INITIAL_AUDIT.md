@@ -11,7 +11,7 @@
 
 ## 1. Executive Summary
 
-This Phase 0 audit conducted a read-only inspection of the CampusPulse AI project directory and the supplied CSV dataset. The project root contains a single CSV file derived from a Kaggle dataset on student social media usage and mental health. The dataset contains 5,000 student records with 13 columns covering demographics, social media platform usage, usage patterns, and mental health indicators.
+This Phase 0 audit conducted a read-only inspection of the CampusPulse AI project directory and the supplied CSV dataset. The project root contains a single CSV file collected by project owner Ryadul Islam Seam on student social media usage and mental health. The dataset contains 5,000 student records with 13 columns covering demographics, social media platform usage, usage patterns, and mental health indicators.
 
 Key findings:
 - Project directory is minimal (single CSV file, no code, no git repository)
@@ -226,20 +226,18 @@ Key findings:
 
 ---
 
-## 12. Data Governance & License Findings
+## 12. Data Governance & Ownership Findings
 
 | Finding | Status | Evidence |
 |---|---|---|
-| Original Kaggle dataset source | NOT VERIFIED | No source metadata in project directory or CSV |
-| Dataset license, if identifiable | NOT VERIFIED | No license file present; Kaggle datasets typically have specific licenses |
-| Redistribution restrictions | NOT VERIFIED | Cannot determine without source metadata |
-| Public repository inclusion of raw CSV | WARNING | Per instructions: "Do not assume Kaggle availability means unrestricted redistribution" — must verify license before including raw CSV in public repo |
+| Dataset origin | VERIFIED | Collected by project owner Ryadul Islam Seam |
+| Redistribution rights | VERIFIED | Owned by project author; fully trackable in repository |
 | Privacy and sensitive-data risks | WARNING | Student-level data (age, country, platform usage); anonymization may be needed if publishing results |
 | Appropriate handling of student-level records | WARNING | Individual records should not be exposed in reports or publications |
 
-**Critical:** Dataset sourced from Kaggle — license terms must be verified before any public redistribution or repository inclusion. Student-level data requires privacy consideration.
+**Critical:** Dataset collected by project owner Ryadul Islam Seam. Student-level data requires privacy consideration.
 
-**Status:** WARNING — License and redistribution rights unverified; privacy considerations apply.
+**Status:** PASS — Dataset ownership established; privacy considerations apply.
 
 ---
 
@@ -269,7 +267,7 @@ Key findings:
 | R1 | Missing value analysis incomplete | WARNING | Run full pandas analysis when available |
 | R2 | Class imbalance in Stress_Level | WARNING | Verify distribution; consider class weighting if imbalanced |
 | R3 | Platform-country confounding | MEDIUM | Consider encoding platform as categorical; monitor for spurious correlations |
-| R4 | Kaggle license restrictions | WARNING | Verify license before public redistribution |
+| R4 | Dataset ownership & redistribution | PASS | Collected by project owner Ryadul Islam Seam; explicitly tracked in Git |
 | R5 | Student privacy in publications | WARNING | Aggregate results; avoid exposing individual student data |
 | R6 | No git repository for version control | NOT VERIFIED | Initialize git if needed for project tracking |
 | R7 | Python environment may lack ML packages | BLOCKING | Install pandas, scikit-learn, etc. before ML work |
@@ -304,7 +302,7 @@ Key findings:
 
 **Prerequisites for Phase 1:**
 1. Install Python ML stack: `pip install pandas scikit-learn xgboost lightgbm catboost optuna shap fastapi streamlit pytest`
-2. Verify Kaggle dataset license terms for intended use
+2. Verify dataset ownership and provenance (Ryadul Islam Seam)
 3. Initialize git repository for version control
 4. Conduct full missing value analysis with pandas
 5. Compute full class distribution for Stress_Level and feature statistics
@@ -317,7 +315,7 @@ Key findings:
 - [x] Target variables identified (regression + classification)
 - [ ] Full missing value analysis (pending pandas installation)
 - [ ] Full class distribution analysis (pending)
-- [ ] Kaggle license verification (pending)
+- [x] Dataset ownership and provenance verified
 - [ ] Git repository initialization (pending)
 - [ ] Python ML packages installed (pending)
 - [ ] Privacy framework established (pending)

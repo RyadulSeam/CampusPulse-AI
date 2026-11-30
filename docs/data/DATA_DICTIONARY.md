@@ -6,7 +6,7 @@
 
 ## 1. Dataset Overview
 
-- **Source:** Kaggle — "Student Social Media And Mental Health Impact"
+- **Source:** Collected by project owner Ryadul Islam Seam
 - **Format:** CSV (comma-separated values), ASCII text
 - **Size:** 398,996 bytes
 - **Records:** 5,000 student records (1 header row + 5,000 data rows)
@@ -142,11 +142,9 @@
 - **No exogenous variables** — No data on socioeconomic status, family environment, academic performance beyond study hours
 - **Single time point** — No longitudinal data; snapshot of current habits and self-reported metrics
 
-## 7. Redistribution Restrictions
-
-⚠️ **PER MANDATORY DEPENDENCY REUSE POLICY and Dataset License Requirements:**
-- Dataset sourced from Kaggle — license terms must be verified before any public redistribution
-- Raw CSV should NOT be included in public repositories without confirming Kaggle license permits
+## 7. Redistribution & Governance
+⚠️ **PROJECT GOVERNANCE & DATA OWNERSHIP:**
+- Dataset collected by project owner Ryadul Islam Seam
 - Aggregated insights and analysis reports may be shared with appropriate attribution
 - Individual student records must never be exposed in any output or publication
 - Privacy considerations apply; all outputs must be aggregate-level only

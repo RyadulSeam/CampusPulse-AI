@@ -41,7 +41,7 @@
 ## 2. Component Diagram
 
 ### 2.1 Data Layer
-- **Source:** Kaggle dataset — `Student Social Media And Mental Health Impact.csv`
+- **Source:** Collected by project owner Ryadul Islam Seam
 - **Format:** Comma-separated values (CSV), ASCII text
 - **Size:** 398,996 bytes, 5,001 lines (1 header + 5,000 data rows)
 - **Columns:** 13 columns covering demographics, social media usage, and mental health indicators

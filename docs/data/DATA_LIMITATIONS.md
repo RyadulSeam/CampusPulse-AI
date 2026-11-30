@@ -39,7 +39,7 @@
 - **Mitigation:** Never claim "X causes Y"; always "X is associated with Y"; use cautious language in all findings
 
 ### 2.2 Sample Representativeness
-- **Limitation:** Kaggle-sourced sample; may not represent all students globally; sampling method unknown
+- **Limitation:** Sample collected by project owner Ryadul Islam Seam; may not represent all students globally
 - **Impact:** Findings may not generalize to all student populations
 - **Mitigation:** Acknowledge generalizability limitations; avoid overclaiming about "all students"
 

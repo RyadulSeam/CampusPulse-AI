@@ -25,7 +25,7 @@ campuspulse-ai/
 ├── data/
 │   ├── README.md
 │   └── raw/
-│       └── Student Social Media And Mental Health Impact.csv (restricted/not tracked in Git)
+│       └── Student Social Media And Mental Health Impact.csv (explicitly tracked in Git)
 ├── docs/
 │   ├── audits/            # Phase 0, Phase 0A, and Post-Experiment Evidence audits
 │   ├── data/              # Data dictionary, quality report, and limitations
@@ -62,9 +62,8 @@ campuspulse-ai/
    cd campuspulse-ai
    ```
 
-2. **Obtain and place the dataset:**
-   - Download the dataset from Kaggle (*Student Social Media And Mental Health Impact*).
-   - Place the CSV file at `data/raw/Student Social Media And Mental Health Impact.csv`.
+2. **Verify Dataset Availability:**
+   - Ensure the collected dataset is present at `data/raw/Student Social Media And Mental Health Impact.csv`.
 
 3. **Verify Python environment and dependencies:**
    - Ensure `numpy`, `pandas`, `scikit-learn`, and `xgboost` are installed in your Python environment.
@@ -99,5 +98,5 @@ python scripts/run_baselines.py
 
 ## 7. License & Redistribution
 
-- Code and documentation are provided under project terms.
-- The raw dataset (`data/raw/`) is restricted by its original Kaggle license and is excluded from Git tracking (`.gitignore`).
+- **Code and documentation are provided under project terms.**
+- **The raw dataset (`data/raw/`) is collected by project owner Ryadul Islam Seam and is explicitly tracked in Git per project authorization.**

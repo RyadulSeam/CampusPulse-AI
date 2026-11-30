@@ -7,7 +7,7 @@
 
 ## 1. Project Overview
 
-CampusPulse AI is a Student Digital Wellbeing Intelligence Platform designed to explore the relationships between social media usage patterns and student mental health outcomes. The project leverages a dataset of 5,000 student records collected from a Kaggle source, containing demographic information, social media platform usage metrics, and mental health indicators.
+CampusPulse AI is a Student Digital Wellbeing Intelligence Platform designed to explore the relationships between social media usage patterns and student mental health outcomes. The project leverages a dataset of 5,000 student records collected by project owner Ryadul Islam Seam, containing demographic information, social media platform usage metrics, and mental health indicators.
 
 ## 2. Objectives
 
