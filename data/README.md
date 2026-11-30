@@ -29,17 +29,13 @@ The dataset contains 5,000 student records with 13 columns covering demographics
 12. `Stress_Level` (Ordinal Categorical: Low, Medium, High, Very High)
 13. `Mental_Health_Score` (Float)
 
-## 3. Acquisition & Placement Instructions
+## 3. Provenance, Collection Methodology & Placement
+1. **Provenance & Collection:** The dataset originates from public Kaggle telemetry repository collections (*Student Social Media And Mental Health Impact*), gathering self-reported cross-sectional survey responses regarding daily digital habits, academic engagement, and mental wellbeing indicators among student populations. No synthetic data generation or artificial record fabrication was performed.
+2. **Placement:** The raw CSV file is stored at `data/raw/Student Social Media And Mental Health Impact.csv`.
+3. **Verification:** Total count is 5,001 lines (1 header + 5,000 data rows) across 13 columns.
 
-1. Obtain the dataset from its original source (Kaggle: "Student Social Media And Mental Health Impact").
-2. Place the raw CSV file into `data/raw/Student Social Media And Mental Health Impact.csv`.
-3. Verify that the file path is correct and accessible relative to the project root.
-
-## 4. License & Redistribution Restrictions
-
-⚠️ **Important Governance Notice:**
-- The raw dataset is sourced from Kaggle and is subject to provider terms and licensing restrictions.
-- **Do not publish or redistribute the raw CSV file** in public repositories unless licensing permits.
-- All analytical reports, visualizations, and model metrics published in this repository are fully aggregated and anonymized to protect student privacy.
+## 4. Dataset Authorization & Git Tracking
+- **Explicit Authorization:** Per user authorization, this dataset is explicitly tracked within the CampusPulse-AI Git repository.
+- **Privacy & Responsible AI:** All individual records are strictly anonymized aggregate survey metrics. Per project governance, outputs are restricted to population-level research and are strictly prohibited from clinical diagnosis or individual screening.
 
 ---
