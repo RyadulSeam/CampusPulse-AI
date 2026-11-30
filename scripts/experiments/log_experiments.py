@@ -1,4 +1,8 @@
+import pathlib
 import csv
+
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[2]
+REGISTRY_PATH = PROJECT_ROOT / "docs" / "experiments" / "experiment_registry.csv"
 
 rows = [
     [
@@ -52,9 +56,10 @@ header = [
     "experiment_status", "engineering_decision", "report_location"
 ]
 
-with open("docs/experiments/experiment_registry.csv", "w", newline="", encoding="utf-8") as f:
+REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
+with open(REGISTRY_PATH, "w", newline="", encoding="utf-8") as f:
     writer = csv.writer(f)
     writer.writerow(header)
     writer.writerows(rows)
 
-print("Experiment registry populated successfully with 7 baseline experiments.")
+print(f"Experiment registry populated successfully at {REGISTRY_PATH}")

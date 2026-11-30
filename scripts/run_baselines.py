@@ -1,3 +1,4 @@
+import pathlib
 import pandas as pd
 import numpy as np
 from sklearn.model_selection import train_test_split, cross_val_score
@@ -11,10 +12,18 @@ from xgboost import XGBRegressor, XGBClassifier
 
 print("=== CAMPUSPULSE AI — PHASE 1B BASELINE EXPERIMENTS ===")
 
-# 1. Load Dataset
-csv_path = "Student Social Media And Mental Health Impact.csv"
-df = pd.read_csv(csv_path)
-print(f"Dataset loaded: {df.shape[0]} rows, {df.shape[1]} columns")
+# Portable project root discovery
+PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
+DATA_PATH = PROJECT_ROOT / "data" / "raw" / "Student Social Media And Mental Health Impact.csv"
+
+print(f"Project root resolved: {PROJECT_ROOT}")
+print(f"Loading dataset from: {DATA_PATH}")
+
+if not DATA_PATH.exists():
+    raise FileNotFoundError(f"Dataset not found at {DATA_PATH}. Please place the CSV file in data/raw/.")
+
+df = pd.read_csv(DATA_PATH)
+print(f"Dataset loaded successfully: {df.shape[0]} rows, {df.shape[1]} columns")
 
 feature_cols = [c for c in df.columns if c not in ['Mental_Health_Score', 'Stress_Level']]
 numeric_features = df[feature_cols].select_dtypes(include=['int64', 'float64']).columns.tolist()
@@ -41,7 +50,6 @@ reg_models = {
     "XGBRegressor": XGBRegressor(n_estimators=100, random_state=42, eval_metric='rmse')
 }
 
-reg_results = []
 for name, model in reg_models.items():
     pipe = Pipeline(steps=[('preprocessor', preprocessor), ('model', model)])
     pipe.fit(X_train_r, y_train_r)
@@ -72,7 +80,6 @@ cls_models = {
     "XGBClassifier": XGBClassifier(n_estimators=100, random_state=42, eval_metric='mlogloss')
 }
 
-cls_results = []
 for name, model in cls_models.items():
     pipe = Pipeline(steps=[('preprocessor', preprocessor), ('model', model)])
     pipe.fit(X_train_c, y_train_c)
