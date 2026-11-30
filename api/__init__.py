@@ -1,0 +1,1 @@
+"""CampusPulse AI aggregate analytics API package."""

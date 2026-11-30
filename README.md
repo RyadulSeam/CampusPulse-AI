@@ -26,8 +26,12 @@ campuspulse-ai/
 │   ├── README.md
 │   └── raw/
 │       └── Student Social Media And Mental Health Impact.csv (explicitly tracked in Git)
+├── api/                       # Aggregate Analytics API (Responsible AI compliant)
+│   ├── __init__.py
+│   └── main.py                # FastAPI app — aggregate-only, no individual inference
 ├── docs/
-│   ├── audits/            # Phase 0, Phase 0A, and Post-Experiment Evidence audits
+│   ├── api/                   # API reference and architecture decision
+│   ├── audits/                # Phase 0, Phase 0A, and Post-Experiment Evidence audits
 │   ├── data/              # Data dictionary, quality report, and limitations
 │   ├── environment/       # Environment audit and dependency inventory
 │   ├── experiments/       # Experiment protocol, tracking, reproducibility, and registry CSV
@@ -49,6 +53,7 @@ campuspulse-ai/
 │   └── campuspulse/
 │       └── ml/                    # ML package (preprocessing, models, metrics)
 ├── tests/
+│   ├── test_api.py                # Aggregate Analytics API tests (synthetic fixtures)
 │   └── test_ml_pipeline.py        # ML pipeline unit tests
 └── .venv/                          # Virtual environment (Python 3.14.3)
 ```
@@ -178,7 +183,7 @@ python scripts/run_robustness.py
 
 ---
 
-## 6. Experiment Documentation & Governance
+## 7. Experiment Documentation & Governance
 
 - **Experiment Registry:** `docs/experiments/experiment_registry.csv`
 - **Model Analyses:**
@@ -188,7 +193,61 @@ python scripts/run_robustness.py
 
 ---
 
-## 7. License & Redistribution
+## 8. Aggregate Analytics API
+
+The `api/` package provides a **Responsible AI-compliant, aggregate-only**
+analytics service. It does **not** expose individual student predictions,
+mental health scores, or stress classifications.
+
+### 8.1 Architecture
+
+The Stage 4 ExtraTrees models are supervised pipelines that produce one
+prediction per input row. There is no mathematically valid way to run them "on
+average features" and obtain the mean of individual predictions, and the
+Responsible AI framework (Prohibition #5) forbids calculating individual
+predictions and then aggregating them. The API therefore performs **no model
+inference**. It exposes only:
+
+- `GET /` — service metadata
+- `GET /health` — liveness/readiness (no filesystem paths)
+- `GET /model-info` — model metadata, experiment IDs, artifact SHA-256
+- `POST /aggregate/stats` — cohort-level descriptive statistics with subgroup
+  suppression (n < 5)
+
+The previous individual prediction endpoints (`/predict/regression`,
+`/predict/classification`, `/predict/batch`) have been **removed** and return
+HTTP 404.
+
+### 8.2 Security Controls
+
+- **Authentication:** Bearer token via `CAMPUSPULSE_API_KEY` /
+  `CAMPUSPULSE_API_KEYS` (constant-time comparison; 401 on failure).
+- **Rate limiting:** Process-local per-IP sliding window (429 on exceed).
+- **Body size limit:** 256 KiB (413 on exceed).
+- **Input validation:** `extra="forbid"`, finite non-negative totals,
+  bounded cohort size.
+- **Sanitized errors:** no raw exception strings or stack traces in responses.
+
+### 8.3 Setup
+
+```bash
+cp .env.example .env        # configure API keys, rate limits, CORS
+python -m api.main          # dev server at http://127.0.0.1:8000
+# or: uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+Full reference: `docs/api/API_REFERENCE.md`.
+
+### 8.4 Testing
+
+```bash
+python -m pytest tests/ -v          # API + ML pipeline (37 tests)
+python -m pytest tests/test_api.py -v
+```
+
+---
+
+## 9. License & Redistribution
 
 - **Code and documentation are provided under project terms.**
 - **The raw dataset (`data/raw/`) is collected by project owner Ryadul Islam Seam and is explicitly tracked in Git per project authorization.**
