@@ -70,11 +70,9 @@ data/processed/*
 !data/processed/.gitkeep
 
 # Model Binaries and Checkpoints
-artifacts/*.joblib
-artifacts/*.pkl
-artifacts/*.h5
-artifacts/*.model
-!artifacts/README.md
+models/*.joblib
+models/*.pkl
+!models/.gitkeep
 
 # Operating System Files
 .DS_Store

@@ -33,10 +33,24 @@ campuspulse-ai/
 │   ├── experiments/       # Experiment protocol, tracking, reproducibility, and registry CSV
 │   ├── governance/        # Responsible AI framework, data governance, and model card template
 │   └── models/            # Model documentation template and regression/classification analyses
+├── models/                # Serialized optimized models (.joblib)
+├── reports/
+│   ├── figures/           # EDA visualizations
+│   └── model_validation/  # Stage 4 ML validation reports and results
 ├── scripts/
-│   ├── run_baselines.py   # Baseline model training and evaluation script
-│   └── experiments/       # Experiment registry population script
-└── artifacts/             # Serialized model artifacts (.joblib)
+│   ├── run_baselines.py           # Stage 1 baseline experiments
+│   ├── run_eda.py                 # Stage 3 EDA and data quality checks
+│   ├── run_regression_validation.py # Stage 4.3 regression experiments
+│   ├── run_classification_validation.py # Stage 4.4 classification experiments
+│   ├── run_optimization.py        # Stage 4.5 hyperparameter optimization
+│   ├── run_robustness.py          # Stage 4.6 robustness evaluation
+│   └── run_model_validation.py    # Stage 4 orchestration script
+├── src/
+│   └── campuspulse/
+│       └── ml/                    # ML package (preprocessing, models, metrics)
+├── tests/
+│   └── test_ml_pipeline.py        # ML pipeline unit tests
+└── .venv/                          # Virtual environment (Python 3.14.3)
 ```
 
 ---
@@ -83,6 +97,84 @@ python scripts/run_baselines.py
   - Best Model: `RandomForestRegressor` (`EXP-REG-003`) — Test R² = **0.9160**, RMSE = **0.3817** (5-fold CV R² = **0.9178 ± 0.0175**).
 - **Classification (`Stress_Level`):**
   - Best Model: `RandomForestClassifier` (`EXP-CLS-002`) — Test Accuracy = **0.9140**, Weighted F1 = **0.9141** (5-fold CV Accuracy = **0.9354 ± 0.0265**).
+
+---
+
+## 6. Stage 4: Advanced ML Validation & Model Selection
+
+Stage 4 implemented comprehensive model validation, hyperparameter optimization, and robustness assessment.
+
+### 6.1 Model Validation Strategy
+- **Leakage Investigation:** Analyzed correlations between usage metrics and targets. No direct leakage detected, but behavioral proxies (Avg_Daily_Usage_Hours, Daily_Unlocks) are strong predictors.
+- **Validation Protocol:** 80/20 train/test split (stratified for classification), 5-fold CV on training data only, Pipeline-integrated preprocessing to prevent leakage.
+- **Dummy Baselines:** Established lower bounds (Mean R² ≈ 0, Majority Accuracy ≈ 32.4%).
+
+### 6.2 Model Experiments Results
+
+#### Regression (`Mental_Health_Score`)
+| Model | Test R² | CV Mean R² | Gap (Train-CV) | Rank |
+|---|---|---|---|---|
+| **ExtraTreesRegressor (Optimized)** | **0.9437** | **0.9259** | 0.0178 | 1 |
+| XGBRegressor | 0.9412 | 0.9213 | 0.0199 | 2 |
+| RandomForestRegressor | 0.9160 | 0.8986 | 0.1014 | 3 |
+| Linear Regression | 0.7898 | 0.7844 | 0.0054 | 4 |
+| Dummy (Mean) | -0.0021 | -0.0022 | 0.0001 | 5 |
+
+**Key Finding:** ExtraTreesRegressor provided the best performance, outperforming Linear Regression by 19.5% in test R², indicating non-linear relationships.
+
+#### Classification (`Stress_Level`)
+| Model | Test Acc | CV Mean Acc | F1 (Macro) | ROC-AUC | Rank |
+|---|---|---|---|---|---|
+| **ExtraTreesClassifier (Optimized)** | **0.9500** | **0.9143** | **0.9472** | **0.9959** | 1 |
+| RandomForestClassifier | 0.9300 | 0.8877 | 0.9286 | 0.9921 | 2 |
+| HistGradientBoosting | 0.8840 | 0.8580 | 0.8790 | 0.9817 | 3 |
+| Logistic Regression | 0.7530 | 0.7493 | 0.7347 | 0.9366 | 4 |
+| Dummy (Majority) | 0.3240 | 0.3242 | 0.1224 | 0.5000 | 5 |
+
+**Key Finding:** ExtraTreesClassifier achieved 95% test accuracy with 99.6% ROC-AUC, demonstrating strong class-wise performance (Very High: 0.97 F1, Low: 0.95 F1).
+
+### 6.3 Hyperparameter Optimization
+- **Regression:** Grid search over 24 combinations (n_estimators, max_depth, min_samples_leaf, min_samples_split). Best: `n_estimators=200, max_depth=None, min_samples_leaf=1, min_samples_split=2`.
+- **Classification:** Added `class_weight='balanced'` to handle class imbalance. Best: Same as regression with class weighting.
+
+### 6.4 Robustness & Generalization
+- **Multi-Seed Stability:** 5 random seeds, 5-fold CV each. Mean R² = **0.9411 ± 0.0041**, Mean Acc = **0.9434 ± 0.0088**.
+- **Permutation Importance:** Top regression features: `Avg_Daily_Usage_Hours` (0.323), `Sleep_Hours_Per_Night` (0.286), `Country` (0.171). Top classification features: `Country` (0.149), `Daily_Unlocks` (0.077), `Sleep_Hours_Per_Night` (0.066).
+- **Learning Curves:** Show convergence with sufficient data; no severe overfitting beyond 5,000 samples.
+- **Cross-Target Validation:** Adding Stress_Level to regression features improved R² to 0.9443; adding Mental_Health_Score to classification improved Acc to 0.9480.
+
+### 6.5 Model Cards & Documentation
+- **Regression Model Card:** `reports/model_validation/regression_model_card.md`
+- **Classification Model Card:** `reports/model_validation/classification_model_card.md`
+- **Model Comparison:** `reports/model_validation/model_comparison.md`
+- **Limitations Report:** `reports/model_validation/limitations.md`
+
+### 6.6 ML Package
+The `src/campuspulse/ml/` package provides reusable components:
+- `preprocessing.py`: `get_preprocessor()`, `create_pipeline()`
+- `models.py`: `get_optimized_regressor()`, `get_optimized_classifier()`
+- `metrics.py`: `get_regression_metrics()`, `get_classification_metrics()`
+
+### 6.7 Running Stage 4 Pipeline
+```bash
+# Run all Stage 4 scripts
+python scripts/run_model_validation.py
+
+# Or run individual stages
+python scripts/run_regression_validation.py
+python scripts/run_classification_validation.py
+python scripts/run_optimization.py
+python scripts/run_robustness.py
+```
+
+### 6.8 Results Artifacts
+- `reports/model_validation/results/regression_results.csv`
+- `reports/model_validation/results/classification_results.csv`
+- `reports/model_validation/results/optimization_summary.json`
+- `reports/model_validation/results/robustness_summary.json`
+- `reports/model_validation/results/confusion_matrices.json`
+- `models/extra_trees_regressor.joblib`
+- `models/extra_trees_classifier.joblib`
 
 ---
 

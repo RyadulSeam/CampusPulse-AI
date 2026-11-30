@@ -1,0 +1,72 @@
+[
+  {
+    "Model": "DummyRegressor (mean)",
+    "Train R\u00b2": 0.0,
+    "Test R\u00b2": -3.441252872593559e-05,
+    "Test RMSE": 1.316884442775827,
+    "Test MAE": 1.11305735,
+    "CV Mean R\u00b2": -0.0018348941664910966,
+    "CV Std R\u00b2": 0.001034319779057688,
+    "Generalization Gap": 0.0018348941664910966
+  },
+  {
+    "Model": "LinearRegression",
+    "Train R\u00b2": 0.7772280305842416,
+    "Test R\u00b2": 0.7898191292880554,
+    "Test RMSE": 0.6037217024557888,
+    "Test MAE": 0.4708908706292636,
+    "CV Mean R\u00b2": 0.7698814882316242,
+    "CV Std R\u00b2": 0.009724934774052217,
+    "Generalization Gap": 0.007346542352617447
+  },
+  {
+    "Model": "Ridge Regression",
+    "Train R\u00b2": 0.7768028000161081,
+    "Test R\u00b2": 0.7893647246188478,
+    "Test RMSE": 0.6043739641107395,
+    "Test MAE": 0.47260254974353827,
+    "CV Mean R\u00b2": 0.769601400028664,
+    "CV Std R\u00b2": 0.009540911300382848,
+    "Generalization Gap": 0.007201399987444179
+  },
+  {
+    "Model": "RandomForestRegressor",
+    "Train R\u00b2": 0.9870381231245847,
+    "Test R\u00b2": 0.9160052225499173,
+    "Test RMSE": 0.3816509401086724,
+    "Test MAE": 0.2726190833333335,
+    "CV Mean R\u00b2": 0.89860165044383,
+    "CV Std R\u00b2": 0.006597342990092243,
+    "Generalization Gap": 0.08843647268075472
+  },
+  {
+    "Model": "ExtraTreesRegressor",
+    "Train R\u00b2": 0.9999836936532351,
+    "Test R\u00b2": 0.9435280118164033,
+    "Test RMSE": 0.3129368694321589,
+    "Test MAE": 0.22194050000000032,
+    "CV Mean R\u00b2": 0.9249114818738304,
+    "CV Std R\u00b2": 0.007132185070383151,
+    "Generalization Gap": 0.07507221177940471
+  },
+  {
+    "Model": "HistGradientBoostingRegressor",
+    "Train R\u00b2": 0.9284213854951489,
+    "Test R\u00b2": 0.8854155266299775,
+    "Test RMSE": 0.4457620388720998,
+    "Test MAE": 0.3390940882146789,
+    "CV Mean R\u00b2": 0.8694046151247946,
+    "CV Std R\u00b2": 0.006927466026926664,
+    "Generalization Gap": 0.05901677037035424
+  },
+  {
+    "Model": "XGBRegressor",
+    "Train R\u00b2": 0.9666525795043187,
+    "Test R\u00b2": 0.9031342754095582,
+    "Test RMSE": 0.4098503028921304,
+    "Test MAE": 0.3012793707370758,
+    "CV Mean R\u00b2": 0.8891452766753168,
+    "CV Std R\u00b2": 0.007468400084983266,
+    "Generalization Gap": 0.07750730282900187
+  }
+]

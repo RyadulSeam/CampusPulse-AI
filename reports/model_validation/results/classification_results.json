@@ -1,0 +1,80 @@
+[
+  {
+    "Model": "DummyClassifier (most_frequent)",
+    "Train Acc": 0.32425,
+    "Test Acc": 0.324,
+    "Precision (macro)": 0.081,
+    "Recall (macro)": 0.25,
+    "F1 (macro)": 0.12235649546827794,
+    "F1 (weighted)": 0.1585740181268882,
+    "ROC-AUC (macro)": 0.5,
+    "CV Mean Acc": 0.32425,
+    "CV Std Acc": 0.0006123724356958087,
+    "Generalization Gap": 0.0
+  },
+  {
+    "Model": "LogisticRegression",
+    "Train Acc": 0.773,
+    "Test Acc": 0.753,
+    "Precision (macro)": 0.7460507015301142,
+    "Recall (macro)": 0.7270083535224039,
+    "F1 (macro)": 0.7346580854531148,
+    "F1 (weighted)": 0.7529118505668211,
+    "ROC-AUC (macro)": 0.9366308941834477,
+    "CV Mean Acc": 0.7492500000000001,
+    "CV Std Acc": 0.01538262006291516,
+    "Generalization Gap": 0.023749999999999938
+  },
+  {
+    "Model": "RandomForestClassifier",
+    "Train Acc": 1.0,
+    "Test Acc": 0.93,
+    "Precision (macro)": 0.9328178913939023,
+    "Recall (macro)": 0.9250242767684628,
+    "F1 (macro)": 0.9286252415809347,
+    "F1 (weighted)": 0.9300897622975169,
+    "ROC-AUC (macro)": 0.9921081467995526,
+    "CV Mean Acc": 0.8877499999999999,
+    "CV Std Acc": 0.008038967595406756,
+    "Generalization Gap": 0.11225000000000007
+  },
+  {
+    "Model": "ExtraTreesClassifier",
+    "Train Acc": 1.0,
+    "Test Acc": 0.948,
+    "Precision (macro)": 0.9496578581944576,
+    "Recall (macro)": 0.945029167110078,
+    "F1 (macro)": 0.9472068708472918,
+    "F1 (weighted)": 0.9480605817496544,
+    "ROC-AUC (macro)": 0.9959397099845713,
+    "CV Mean Acc": 0.9127500000000002,
+    "CV Std Acc": 0.006538348415311001,
+    "Generalization Gap": 0.08724999999999983
+  },
+  {
+    "Model": "HistGradientBoostingClassifier",
+    "Train Acc": 0.99975,
+    "Test Acc": 0.884,
+    "Precision (macro)": 0.8862531062938142,
+    "Recall (macro)": 0.8734172641633883,
+    "F1 (macro)": 0.8790360093433378,
+    "F1 (weighted)": 0.8844347486880767,
+    "ROC-AUC (macro)": 0.9816764984609042,
+    "CV Mean Acc": 0.858,
+    "CV Std Acc": 0.009171968163922082,
+    "Generalization Gap": 0.14175000000000004
+  },
+  {
+    "Model": "XGBClassifier",
+    "Train Acc": 0.99925,
+    "Test Acc": 0.874,
+    "Precision (macro)": 0.8780887276291618,
+    "Recall (macro)": 0.8630791038131155,
+    "F1 (macro)": 0.8695242970182627,
+    "F1 (weighted)": 0.8744519528592737,
+    "ROC-AUC (macro)": 0.9822432483770088,
+    "CV Mean Acc": 0.8552500000000001,
+    "CV Std Acc": 0.0074749581938630535,
+    "Generalization Gap": 0.1439999999999999
+  }
+]

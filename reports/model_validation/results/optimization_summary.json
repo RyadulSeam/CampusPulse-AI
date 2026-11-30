@@ -1,0 +1,22 @@
+{
+  "regression": {
+    "best_params": {
+      "model__max_depth": null,
+      "model__min_samples_leaf": 1,
+      "model__min_samples_split": 2,
+      "model__n_estimators": 200
+    },
+    "best_cv_r2": 0.9258742811169857,
+    "test_r2": 0.9437237760190014
+  },
+  "classification": {
+    "best_params": {
+      "model__class_weight": "balanced",
+      "model__max_depth": null,
+      "model__min_samples_split": 2,
+      "model__n_estimators": 200
+    },
+    "best_cv_accuracy": 0.91425,
+    "test_accuracy": 0.95
+  }
+}

@@ -1,0 +1,279 @@
+{
+  "multi_seed_cv": {
+    "seeds": [
+      42,
+      123,
+      456,
+      789,
+      999
+    ],
+    "regression": {
+      "r2_per_seed": [
+        0.9437237760190014,
+        0.9429351648835483,
+        0.9337778715904752,
+        0.9455961138975839,
+        0.9397006982351827
+      ],
+      "mean": 0.9411467249251583,
+      "std": 0.004147957683226256
+    },
+    "classification": {
+      "accuracy_per_seed": [
+        0.95,
+        0.938,
+        0.933,
+        0.939,
+        0.957
+      ],
+      "mean": 0.9433999999999999,
+      "std": 0.008777243302996658
+    }
+  },
+  "permutation_importance": {
+    "regression": [
+      {
+        "feature": "Avg_Daily_Usage_Hours",
+        "importance_mean": 0.32318276102749854,
+        "importance_std": 0.007655795490072632
+      },
+      {
+        "feature": "Sleep_Hours_Per_Night",
+        "importance_mean": 0.2861956239157072,
+        "importance_std": 0.008891459904304769
+      },
+      {
+        "feature": "Country",
+        "importance_mean": 0.17093320259256267,
+        "importance_std": 0.009284146124683756
+      },
+      {
+        "feature": "Daily_Unlocks",
+        "importance_mean": 0.11312986076476313,
+        "importance_std": 0.004482360085724868
+      },
+      {
+        "feature": "Most_Used_Platform",
+        "importance_mean": 0.04221454014695101,
+        "importance_std": 0.0023114903368883144
+      },
+      {
+        "feature": "Study_Hours",
+        "importance_mean": 0.026515578847616583,
+        "importance_std": 0.0015609401870927402
+      },
+      {
+        "feature": "Gender",
+        "importance_mean": 0.020839323294787226,
+        "importance_std": 0.0017213586041584523
+      },
+      {
+        "feature": "Academic_Level",
+        "importance_mean": 0.017692654624208805,
+        "importance_std": 0.0017120889827572589
+      },
+      {
+        "feature": "Age",
+        "importance_mean": 0.016024983281769857,
+        "importance_std": 0.0019967135142947784
+      },
+      {
+        "feature": "Purpose_Of_Use",
+        "importance_mean": 0.012485988086608224,
+        "importance_std": 0.0005739037889260677
+      },
+      {
+        "feature": "Physical_Activity_Hours",
+        "importance_mean": 0.008827676706902255,
+        "importance_std": 0.0008593888653588237
+      }
+    ],
+    "classification": [
+      {
+        "feature": "Country",
+        "importance_mean": 0.1492999999999999,
+        "importance_std": 0.00624579858785086
+      },
+      {
+        "feature": "Daily_Unlocks",
+        "importance_mean": 0.07709999999999996,
+        "importance_std": 0.007700000000000007
+      },
+      {
+        "feature": "Sleep_Hours_Per_Night",
+        "importance_mean": 0.06569999999999995,
+        "importance_std": 0.008149233092751743
+      },
+      {
+        "feature": "Avg_Daily_Usage_Hours",
+        "importance_mean": 0.06409999999999995,
+        "importance_std": 0.007777531742140312
+      },
+      {
+        "feature": "Most_Used_Platform",
+        "importance_mean": 0.06389999999999994,
+        "importance_std": 0.008395832299420952
+      },
+      {
+        "feature": "Gender",
+        "importance_mean": 0.06349999999999995,
+        "importance_std": 0.003500000000000003
+      },
+      {
+        "feature": "Study_Hours",
+        "importance_mean": 0.054199999999999936,
+        "importance_std": 0.005617828762075261
+      },
+      {
+        "feature": "Academic_Level",
+        "importance_mean": 0.04969999999999993,
+        "importance_std": 0.004733920151417855
+      },
+      {
+        "feature": "Purpose_Of_Use",
+        "importance_mean": 0.038099999999999926,
+        "importance_std": 0.0023853720883753146
+      },
+      {
+        "feature": "Physical_Activity_Hours",
+        "importance_mean": 0.030799999999999918,
+        "importance_std": 0.007304792947099876
+      },
+      {
+        "feature": "Age",
+        "importance_mean": 0.026299999999999914,
+        "importance_std": 0.0034365680554879195
+      }
+    ]
+  },
+  "learning_curves": {
+    "regression": {
+      "train_sizes": [
+        400,
+        800,
+        1200,
+        1600,
+        2000,
+        2400,
+        2800,
+        3200,
+        3600,
+        4000
+      ],
+      "train_scores_mean": [
+        1.0,
+        1.0,
+        0.9999944434015223,
+        0.9999960956339917,
+        0.9999956209948808,
+        0.999984979242828,
+        0.9999872801080685,
+        0.9999840376235261,
+        0.9999852742487034,
+        0.9999860592790044
+      ],
+      "train_scores_std": [
+        0.0,
+        0.0,
+        1.111319695534796e-05,
+        7.808390921100595e-06,
+        8.755251470238186e-06,
+        8.677660504029355e-06,
+        7.24045595119238e-06,
+        7.761260126121571e-06,
+        7.373695919299464e-06,
+        7.319319307434448e-06
+      ],
+      "val_scores_mean": [
+        0.7055431604397093,
+        0.728686715054947,
+        0.8122078386342076,
+        0.8981432434309792,
+        0.9171486867809499,
+        0.9273876168485895,
+        0.9359522844661774,
+        0.9419022623296632,
+        0.9462209413459645,
+        0.9508042927093309
+      ],
+      "val_scores_std": [
+        0.05017739726565248,
+        0.06180778697440873,
+        0.02472439552851545,
+        0.02782999856128185,
+        0.02411390440332765,
+        0.019612764169388494,
+        0.014722672338829557,
+        0.012786945394710808,
+        0.011689608943013529,
+        0.010588900113732683
+      ]
+    },
+    "classification": {
+      "train_sizes": [
+        400,
+        800,
+        1200,
+        1600,
+        2000,
+        2400,
+        2800,
+        3200,
+        3600,
+        4000
+      ],
+      "train_scores_mean": [
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "train_scores_std": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "val_scores_mean": [
+        0.6606,
+        0.7252000000000001,
+        0.7891999999999999,
+        0.8506,
+        0.9096,
+        0.9228,
+        0.9339999999999999,
+        0.9461999999999999,
+        0.9506,
+        0.959
+      ],
+      "val_scores_std": [
+        0.07772927376477923,
+        0.08031786849761394,
+        0.08660808276367743,
+        0.08348796320428475,
+        0.09115612979937221,
+        0.07471385413696713,
+        0.062141773389564614,
+        0.048068284762408556,
+        0.041504698529202674,
+        0.03312400941915091
+      ]
+    }
+  },
+  "cross_target_validation": {
+    "regression_with_stress_level": 0.9442605913402572,
+    "classification_with_mental_health": 0.948
+  }
+}
