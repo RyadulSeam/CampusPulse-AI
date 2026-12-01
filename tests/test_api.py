@@ -414,25 +414,36 @@ def test_model_info_mismatch_when_manifest_tampered(monkeypatch, tmp_path):
     artifact, /model-info reports status "mismatch"."""
     import api.main as main
 
+    # Provide a real, readable artifact so hash verification is actually
+    # reached. The model artifacts are gitignored and therefore absent in a
+    # fresh CI checkout; without this fixture path.exists() would be False and
+    # the status would short-circuit to "unavailable" before any comparison.
+    artifact = tmp_path / "regression.joblib"
+    artifact.write_bytes(b"synthetic-artifact-bytes")
+
     # Build a manifest with a deliberately wrong hash for regression.
     wrong_hash = "0" * 64
     manifest = {"regression": {"sha256": wrong_hash}}
     manifest_path = tmp_path / "artifact_manifest.json"
     manifest_path.write_text(json.dumps(manifest))
 
-    # Point the module's manifest path at our tampered manifest.
-    orig_path = main.ARTIFACT_MANIFEST_PATH
+    # Point the module's manifest and artifact paths at our tampered fixtures.
+    orig_manifest = main.ARTIFACT_MANIFEST_PATH
+    orig_regression = main.REGRESSION_MODEL_PATH
     main.ARTIFACT_MANIFEST_PATH = manifest_path
+    main.REGRESSION_MODEL_PATH = artifact
     try:
         with TestClient(app, raise_server_exceptions=False) as c:
             resp = c.get("/model-info")
         assert resp.status_code == 200
         body = resp.json()
+        assert body["regression"]["artifact_present"] is True
         assert body["regression"]["artifact_status"] == "mismatch"
         assert body["regression"]["artifact_expected_sha256"] == wrong_hash
         assert body["regression"]["artifact_sha256"] != wrong_hash
     finally:
-        main.ARTIFACT_MANIFEST_PATH = orig_path
+        main.ARTIFACT_MANIFEST_PATH = orig_manifest
+        main.REGRESSION_MODEL_PATH = orig_regression
 
 
 def test_model_info_unavailable_when_no_manifest(monkeypatch, tmp_path):
