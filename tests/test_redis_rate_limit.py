@@ -78,12 +78,12 @@ def test_redis_rate_limit_client_isolation(redis_url):
         now = time.time()
 
         # Client A uses up its budget.
-        assert limiter.check_limit("client-a", now) is (True, None)
-        assert limiter.check_limit("client-a", now) is (True, None)
+        assert limiter.check_limit("client-a", now) == (True, None)
+        assert limiter.check_limit("client-a", now) == (True, None)
         assert limiter.check_limit("client-a", now)[0] is False
 
         # Client B should still be able to make requests.
-        assert limiter.check_limit("client-b", now) is (True, None)
+        assert limiter.check_limit("client-b", now) == (True, None)
     finally:
         os.environ.pop("CAMPUSPULSE_RATE_LIMIT_MAX", None)
         os.environ.pop("CAMPUSPULSE_RATE_LIMIT_WINDOW", None)
