@@ -58,13 +58,7 @@ jobs:
           # Explicit evidence: no test may be skipped. Redis integration tests
           # must run against real Redis, not be skipped because Redis is
           # unavailable. Any skip voids the integration evidence.
-          SKIPPED=$(python - <<'PY'
-import re
-text = open("test_output.txt").read()
-m = re.search(r"(\d+) skipped", text)
-print(int(m.group(1)) if m else 0)
-PY
-          )
+          SKIPPED=$(grep -oE '[0-9]+ skipped' test_output.txt | head -1 | grep -oE '[0-9]+' || echo 0)
           echo "Skipped tests: $SKIPPED"
           test "$SKIPPED" -eq 0
 
