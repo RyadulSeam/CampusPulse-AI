@@ -11,3 +11,4 @@ seaborn==0.13.2
 xgboost==3.3.0
 fastapi==0.165.0
 httpx==0.28.1
+shap>=0.40.0

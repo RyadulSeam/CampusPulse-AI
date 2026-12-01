@@ -33,6 +33,7 @@ dependencies = [
     "redis>=5.0.0",
     "fastapi>=0.100.0",
     "httpx>=0.24.0",
+    "shap>=0.40.0",
 ]
 
 [project.optional-dependencies]
