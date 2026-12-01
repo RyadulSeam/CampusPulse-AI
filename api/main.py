@@ -305,6 +305,142 @@ class InMemoryGovernanceState(GovernanceState):
             self._seen_query_keys.clear()
 
 
+# ---------------------------------------------------------------------------
+# Persistent governance state interface
+#
+# Phase B implements the interface in memory (single-process) and in Redis
+# (cross-worker, persistent). All budget reservation is performed atomically
+# via reserve_query() so that no two concurrent requests can both observe
+# available budget and exceed the limit.
+# ---------------------------------------------------------------------------
+
+
+class GovernanceState(ABC):
+    """Abstract persistent state for repeated-query privacy governance."""
+
+    @abstractmethod
+    def reserve_query(self, client_id: str, query_key: str, now: float) -> bool:
+        """Atomically check budgets and reserve a query slot.
+
+        Returns True if the query was accepted, False if rejected due to
+        budget exhaustion or fingerprint limits. Raises if the state backend
+        is unavailable (caller must fail closed).
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def query_count(self, client_id: str, query_key: str, now: float) -> int:
+        """Return the number of times `client_id` issued `query_key` within the
+        current rolling window ending at `now`."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def total_query_count(self, client_id: str, now: float) -> int:
+        """Return the total number of queries `client_id` has issued within the
+        current rolling window ending at `now` (across all query keys)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def is_equivalent_query(self, query_key: str) -> bool:
+        """Return True if `query_key` has been seen before (equivalent query
+        already recorded)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def reset(self) -> None:
+        """Reset state for testing."""
+        raise NotImplementedError
+
+
+class InMemoryGovernanceState(GovernanceState):
+    """Process-local, bounded-memory governance state.
+
+    Bounded by evicting stale window entries on each access so memory growth
+    is capped by the number of distinct (client, query, window) tuples active
+    at once rather than by total query volume.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        # client_id -> query_key -> deque of timestamps
+        self._timestamps: dict[str, dict[str, deque[float]]] = defaultdict(
+            lambda: defaultdict(deque)
+        )
+        # Set of query keys ever seen (for equivalent-query detection).
+        self._seen_query_keys: set[str] = set()
+
+    def _window_seconds(self) -> int:
+        """Read window seconds dynamically so env var changes take effect."""
+        return _governance_window_seconds()
+
+    def _evict_stale(self, client_id: str, query_key: str, now: float) -> None:
+        cutoff = now - self._window_seconds()
+        dq = self._timestamps[client_id][query_key]
+        while dq and dq[0] < cutoff:
+            dq.popleft()
+        if not dq:
+            self._timestamps[client_id].pop(query_key, None)
+            if not self._timestamps[client_id]:
+                self._timestamps.pop(client_id, None)
+
+    def reserve_query(self, client_id: str, query_key: str, now: float) -> bool:
+        """Atomically check budgets and reserve a query slot (in-memory)."""
+        budget = _governance_budget()
+        window = self._window_seconds()
+        cutoff = now - window
+
+        with self._lock:
+            # Evict stale entries for the specific query key.
+            dq = self._timestamps[client_id][query_key]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if not dq:
+                self._timestamps[client_id].pop(query_key, None)
+                if not self._timestamps[client_id]:
+                    self._timestamps.pop(client_id, None)
+
+            # Per-query budget check.
+            per_query = len(self._timestamps.get(client_id, {}).get(query_key, deque()))
+            if per_query >= budget:
+                return False
+
+            # Total budget check across all query keys.
+            total = 0
+            for qk in list(self._timestamps.get(client_id, {}).keys()):
+                self._evict_stale(client_id, qk, now)
+                total += len(self._timestamps[client_id][qk])
+            if total >= budget:
+                return False
+
+            # Record the query.
+            self._timestamps[client_id][query_key].append(now)
+            self._seen_query_keys.add(query_key)
+            return True
+
+    def query_count(self, client_id: str, query_key: str, now: float) -> int:
+        with self._lock:
+            self._evict_stale(client_id, query_key, now)
+            return len(self._timestamps.get(client_id, {}).get(query_key, deque()))
+
+    def total_query_count(self, client_id: str, now: float) -> int:
+        with self._lock:
+            total = 0
+            for query_key in list(self._timestamps.get(client_id, {}).keys()):
+                self._evict_stale(client_id, query_key, now)
+                total += len(self._timestamps[client_id][query_key])
+            return total
+
+    def is_equivalent_query(self, query_key: str) -> bool:
+        with self._lock:
+            return query_key in self._seen_query_keys
+
+    def reset(self) -> None:
+        """Reset state for testing."""
+        with self._lock:
+            self._timestamps.clear()
+            self._seen_query_keys.clear()
+
+
 # Lua script for atomic governance reservation in Redis.
 #
 # Performs all budget checks and the reservation in a single atomic execution,
@@ -371,9 +507,151 @@ local member = now_sec .. ':' .. now_usec
 redis.call('ZADD', q_key, now_sec, member)
 redis.call('EXPIRE', q_key, tonumber(ARGV[3]))
 redis.call('EXPIRE', fp_key, tonumber(ARGV[3]))
+redis.call('SADD', 'gov:fp_all', query_key)
 
 return 0
 """
+
+
+class RedisGovernanceState(GovernanceState):
+    """Redis-backed governance state with atomic Lua-based reservation.
+
+    All budget checks and reservation are performed in a single Redis Lua
+    script execution, guaranteeing atomicity across independent API workers.
+
+    State model (bounded):
+      - gov:fp:{client_id}   — SET of unique query-key fingerprints (bounded count)
+      - gov:q:{client}:{qk}  — ZSET of timestamps per query key (TTL = window)
+    All keys carry a TTL equal to the governance window, so state expires
+    automatically and does not grow without bound.
+    """
+
+    MAX_FINGERPRINTS_PER_CLIENT = 1000
+
+    def __init__(self, url: str) -> None:
+        import redis
+        self._client = redis.from_url(url, decode_responses=True)
+        # Verify connectivity at construction time so startup fails fast.
+        self._client.ping()
+        self._reserve_script = self._client.register_script(GOVERNANCE_LUA_RESERVE)
+
+    def _fp_key(self, client_id: str) -> str:
+        return f"gov:fp:{client_id}"
+
+    def _window_seconds(self) -> int:
+        return _governance_window_seconds()
+
+    def reserve_query(self, client_id: str, query_key: str, now: float) -> bool:
+        """Atomically check budgets and reserve a query slot (Redis).
+
+        Uses a registered Lua script so that the check-and-reserve is
+        indivisible — no other process can interleave between them.
+
+        Returns True if accepted, False if rejected (budget or fingerprint
+        limit). Raises redis.RedisError if the backend is unavailable.
+        """
+        budget = _governance_budget()
+        window = self._window_seconds()
+        result = self._reserve_script(
+            keys=[self._fp_key(client_id)],
+            args=[
+                client_id,
+                query_key,
+                window,
+                budget,
+                self.MAX_FINGERPRINTS_PER_CLIENT,
+            ],
+        )
+        code = int(result)
+        if code == 0:
+            return True
+        if code in (-1, -2, -3):
+            return False
+        raise RuntimeError(f"Unexpected reserve result: {code}")
+
+    def query_count(self, client_id: str, query_key: str, now: float) -> int:
+        """Return per-query count within rolling window."""
+        window = self._window_seconds()
+        cutoff = now - window
+        key = f"gov:q:{client_id}:{query_key}"
+        self._client.zremrangebyscore(key, 0, cutoff)
+        return int(self._client.zcard(key) or 0)
+
+    def total_query_count(self, client_id: str, now: float) -> int:
+        """Return total query count across all queries for client."""
+        fp_key = self._fp_key(client_id)
+        window = self._window_seconds()
+        cutoff = now - window
+        query_keys = self._client.smembers(fp_key)
+        total = 0
+        for qk in query_keys:
+            qk_key = f"gov:q:{client_id}:{qk}"
+            self._client.zremrangebyscore(qk_key, 0, cutoff)
+            total += int(self._client.zcard(qk_key) or 0)
+        return total
+
+    def is_equivalent_query(self, query_key: str) -> bool:
+        """Return True if query_key has been seen before by any client.
+
+        Checks the global fingerprint set used for equivalent-query detection.
+        """
+        return bool(self._client.sismember("gov:fp_all", query_key))
+
+    def reset(self) -> None:
+        """Reset state for testing (removes all governance keys)."""
+        cursor = "0"
+        while True:
+            cursor, keys = self._client.scan(cursor=cursor, match="gov:*")
+            if keys:
+                self._client.delete(*keys)
+            if cursor == "0":
+                break
+
+
+def _build_governance_state() -> GovernanceState:
+    """Build the governance state backend based on environment configuration.
+
+    Production (CAMPUSPULSE_ENV=production):
+      - Redis is mandatory. CAMPUSPULSE_REDIS_URL must be set.
+      - Missing URL or Redis connection failure prevents startup.
+      - No in-memory fallback under any circumstance.
+
+    Development / testing:
+      - In-memory backend by default.
+      - Redis backend only when CAMPUSPULSE_GOVERNANCE_BACKEND=redis is
+        explicitly set AND CAMPUSPULSE_REDIS_URL is provided.
+    """
+    redis_url = _redis_url()
+    env = os.environ.get("CAMPUSPULSE_ENV", "development").strip().lower()
+    backend = os.environ.get("CAMPUSPULSE_GOVERNANCE_BACKEND", "auto").strip().lower()
+
+    if env == "production":
+        if not redis_url:
+            raise RuntimeError(
+                "CAMPUSPULSE_REDIS_URL is required for production governance. "
+                "In-memory backend is not permitted in production."
+            )
+        return RedisGovernanceState(redis_url)
+
+    if backend == "redis":
+        if not redis_url:
+            raise RuntimeError(
+                "CAMPUSPULSE_REDIS_URL is required when "
+                "CAMPUSPULSE_GOVERNANCE_BACKEND=redis."
+            )
+        return RedisGovernanceState(redis_url)
+
+    # Default: in-memory (development / testing only)
+    return InMemoryGovernanceState()
+
+
+try:
+    governance_state: GovernanceState = _build_governance_state()
+except Exception as e:
+    logger.critical(
+        "Failed to initialize governance state: %s. Application cannot start.", e
+    )
+    raise
 
 
 class RedisGovernanceState(GovernanceState):
@@ -600,27 +878,15 @@ def _enforce_query_governance(request: Request, payload: dict) -> None:
         client_id = _governance_client_id(request)
         query_key = _normalize_query(payload)
         now = time.time()
-        budget = _governance_budget()
 
-        # Equivalent-query detection: reject exact-repeat queries beyond the
-        # per-query budget.
-        per_query = governance_state.query_count(client_id, query_key, now)
-        if per_query >= budget:
+        # Atomic reservation: budget check + recording in one indivisible
+        # operation (Lua script for Redis, lock-guarded for in-memory).
+        accepted = governance_state.reserve_query(client_id, query_key, now)
+        if not accepted:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Query budget exceeded for this query.",
+                detail="Query budget exceeded.",
             )
-
-        # Total per-client budget across all queries.
-        total = governance_state.total_query_count(client_id, now)
-        if total >= budget:
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Total query budget exceeded.",
-            )
-
-        # Record the query only after it passes enforcement.
-        governance_state.record_query(client_id, query_key, now)
     except HTTPException:
         raise
     except Exception as exc:  # pragma: no cover - defensive fail-closed

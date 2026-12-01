@@ -598,7 +598,7 @@ def test_governance_fail_closed_if_state_unavailable(client, monkeypatch):
 
     # Inject a broken state
     class BrokenState:
-        def record_query(self, *a, **k): raise Exception("boom")
+        def reserve_query(self, *a, **k): raise Exception("boom")
         def query_count(self, *a, **k): raise Exception("boom")
         def total_query_count(self, *a, **k): raise Exception("boom")
         def is_equivalent_query(self, *a, **k): raise Exception("boom")
@@ -770,8 +770,11 @@ def test_governance_thread_safety_concurrent_access(client):
         client_id = "test-client"
         now = time.time()
         try:
-            state.record_query(client_id, query_key, now)
-            results.append(state.query_count(client_id, query_key, now))
+            accepted = state.reserve_query(client_id, query_key, now)
+            if accepted:
+                results.append(state.query_count(client_id, query_key, now))
+            else:
+                results.append(None)
         except Exception as e:
             results.append(e)
 
@@ -824,9 +827,9 @@ def test_governance_client_isolation(client, monkeypatch):
     query_key = _normalize_query(payload)
 
     now = time.time()
-    state.record_query("client-1", query_key, now)
-    state.record_query("client-2", query_key, now)
-    state.record_query("client-1", query_key, now)
+    state.reserve_query("client-1", query_key, now)
+    state.reserve_query("client-2", query_key, now)
+    state.reserve_query("client-1", query_key, now)
 
     assert state.query_count("client-1", query_key, now) == 2
     assert state.query_count("client-2", query_key, now) == 1
