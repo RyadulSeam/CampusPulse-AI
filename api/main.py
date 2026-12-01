@@ -484,6 +484,38 @@ class RedisGovernanceState(GovernanceState):
                 break
 
 
+def _validate_production_auth() -> None:
+    """Require at least one API key in production; fail closed otherwise.
+
+    Mirrors the production guards for governance (_build_governance_state) and rate
+    limiting (_build_rate_limiter): when CAMPUSPULSE_ENV is "production" and no API
+    keys are configured, the application refuses to start rather than running with
+    authentication disabled.
+
+    Development and testing remain backward compatible: auth is optional and
+    disabled when no keys are configured.
+    """
+    env = os.environ.get("CAMPUSPULSE_ENV", "development").strip().lower()
+    if env == "production" and not _auth_enabled():
+        raise RuntimeError(
+            "CAMPUSPULSE_ENV=production requires at least one API key. "
+            "Set CAMPUSPULSE_API_KEY or CAMPUSPULSE_API_KEYS before starting. "
+            "Authentication is not optional in production."
+        )
+
+
+# Production authentication is mandatory: refuse to start without configured keys.
+# Guard runs before governance/rate-limiter construction so production-auth
+# failure is surfaced independently of Redis availability.
+try:
+    _validate_production_auth()
+except Exception as e:  # pragma: no cover - startup guard
+    logger.critical(
+        "Failed to validate production authentication: %s. Application cannot start.", e
+    )
+    raise
+
+
 def _build_governance_state() -> GovernanceState:
     """Build the governance state backend based on environment configuration.
 

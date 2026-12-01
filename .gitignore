@@ -77,3 +77,9 @@ models/*.pkl
 # Operating System Files
 .DS_Store
 Thumbs.db
+
+# Environment files (secrets). Never commit real .env files.
+# .env.example is intentionally trackable as a template.
+.env
+.env.*
+!.env.example

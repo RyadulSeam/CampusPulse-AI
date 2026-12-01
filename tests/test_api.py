@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -179,6 +182,81 @@ def test_auth_secret_not_in_response(auth_client):
 def test_auth_disabled_when_no_keys(client):
     resp = client.post("/aggregate/stats", json={"records": [_valid_cohort()]})
     assert resp.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# R1: Production authentication fail-closed (startup guard)
+# ---------------------------------------------------------------------------
+
+def _run_module_with_env(env: dict) -> tuple[int, str]:
+    """Run `api.main` as __main__ in a subprocess with the given env overlay.
+
+    Returns (returncode, combined stdout+stderr). Because api.main performs the
+    production-auth guard at import time, a production environment without keys
+    should cause a non-zero exit and a sanitized error message.
+    """
+    import sys
+
+    full_env = dict(os.environ)
+    full_env.update(env)
+    project_root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, "-c", "import api.main"],
+        capture_output=True,
+        text=True,
+        env=full_env,
+        cwd=str(project_root),
+    )
+    return proc.returncode, proc.stdout + proc.stderr
+
+
+def test_production_auth_fails_closed_without_keys(monkeypatch, tmp_path):
+    """Production without API keys must refuse to start (fail closed)."""
+    monkeypatch.delenv("CAMPUSPULSE_API_KEY", raising=False)
+    monkeypatch.delenv("CAMPUSPULSE_API_KEYS", raising=False)
+    monkeypatch.setenv("CAMPUSPULSE_ENV", "production")
+
+    rc, output = _run_module_with_env(
+        {
+            "CAMPUSPULSE_ENV": "production",
+        }
+    )
+    assert rc != 0, "Production startup without keys must fail"
+    # Sanitized message: no secret values leak; keys are not referenced by value.
+    combined = output
+    assert "API key" in combined or "authentication" in combined.lower()
+
+
+def test_production_auth_guard_passes_with_single_key(monkeypatch):
+    """The auth guard itself must not reject a configured CAMPUSPULSE_API_KEY."""
+    import api.main as main
+
+    monkeypatch.setenv("CAMPUSPULSE_ENV", "production")
+    monkeypatch.setenv("CAMPUSPULSE_API_KEY", "prod-startup-test-key")
+    # Reload is unnecessary: _validate_production_auth reads env fresh each call.
+    main._validate_production_auth()  # must not raise
+
+
+def test_production_auth_guard_passes_with_keys_list(monkeypatch):
+    """The auth guard itself must not reject a configured CAMPUSPULSE_API_KEYS list."""
+    import api.main as main
+
+    monkeypatch.setenv("CAMPUSPULSE_ENV", "production")
+    monkeypatch.setenv("CAMPUSPULSE_API_KEYS", "key-one,key-two")
+    main._validate_production_auth()  # must not raise
+
+
+def test_development_auth_optional_without_keys(monkeypatch, tmp_path):
+    """Development without keys must still start (auth disabled, backward compat)."""
+    monkeypatch.delenv("CAMPUSPULSE_API_KEY", raising=False)
+    monkeypatch.delenv("CAMPUSPULSE_API_KEYS", raising=False)
+    monkeypatch.setenv("CAMPUSPULSE_ENV", "development")
+    rc, output = _run_module_with_env(
+        {
+            "CAMPUSPULSE_ENV": "development",
+        }
+    )
+    assert rc == 0, f"Development startup without keys must succeed:\n{output}"
 
 
 # ---------------------------------------------------------------------------

@@ -34,8 +34,38 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e .[dev]
 
+      - name: Verify Redis is available
+        env:
+          CAMPUSPULSE_REDIS_URL: redis://localhost:6379/0
+        run: |
+          python -c "import redis; redis.from_url('${CAMPUSPULSE_REDIS_URL}').ping(); print('Redis available at ${CAMPUSPULSE_REDIS_URL}')"
+
       - name: Run full test suite (with Redis integration tests)
         env:
           CAMPUSPULSE_REDIS_URL: redis://localhost:6379/0
         run: |
-          python -m pytest tests/ -v
+          set +e
+          python -m pytest tests/ -v --tb=short --junit-xml=pytest-report.xml > test_output.txt 2>&1
+          TEST_EXIT=$?
+          set -e
+
+          echo "===== TEST OUTPUT ====="
+          cat test_output.txt
+
+          # Tests must pass (non-zero exit fails this step).
+          test "$TEST_EXIT" -eq 0
+
+          # Explicit evidence: no test may be skipped. Redis integration tests
+          # must run against real Redis, not be skipped because Redis is
+          # unavailable. Any skip voids the integration evidence.
+          SKIPPED=$(python - <<'PY'
+import re
+text = open("test_output.txt").read()
+m = re.search(r"(\d+) skipped", text)
+print(int(m.group(1)) if m else 0)
+PY
+          )
+          echo "Skipped tests: $SKIPPED"
+          test "$SKIPPED" -eq 0
+
+          echo "::notice::All tests passed against real Redis; zero skips. Redis integration evidence recorded."
