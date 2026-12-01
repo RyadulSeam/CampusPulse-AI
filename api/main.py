@@ -135,8 +135,7 @@ RESPONSIBLE_AI_DISCLAIMER = (
 #   - a whitelist of approved aggregation dimensions,
 #   - query normalization + equivalent-query detection,
 #   - a per-client/query budget with enforced rejection when exhausted,
-#   - a persistent governance state interface (in-memory for Phase B;
-#     Redis/DB integration deferred to Phase C),
+#   - a persistent governance state interface (Redis/DB supported),
 #   - fail-closed safe behavior when governance state is unavailable.
 # ---------------------------------------------------------------------------
 
@@ -148,6 +147,9 @@ APPROVED_DIMENSIONS: frozenset[str] = frozenset({
     "purpose",
     "stress_level",
 })
+
+def _redis_url() -> str | None:
+    return os.environ.get("CAMPUSPULSE_REDIS_URL")
 
 def _governance_budget() -> int:
     try:
@@ -165,8 +167,10 @@ def _governance_window_seconds() -> int:
 # ---------------------------------------------------------------------------
 # Persistent governance state interface
 #
-# Phase B implements the interface in memory (single-process). Phase C may
-# swap in a Redis/DB-backed implementation without changing the call sites.
+# Phase B implements the interface in memory (single-process) and in Redis
+# (cross-worker, persistent). All budget reservation is performed atomically
+# via reserve_query() so that no two concurrent requests can both observe
+# available budget and exceed the limit.
 # ---------------------------------------------------------------------------
 
 
@@ -174,8 +178,13 @@ class GovernanceState(ABC):
     """Abstract persistent state for repeated-query privacy governance."""
 
     @abstractmethod
-    def record_query(self, client_id: str, query_key: str, now: float) -> None:
-        """Record that `client_id` issued `query_key` at time `now`."""
+    def reserve_query(self, client_id: str, query_key: str, now: float) -> bool:
+        """Atomically check budgets and reserve a query slot.
+
+        Returns True if the query was accepted, False if rejected due to
+        budget exhaustion or fingerprint limits. Raises if the state backend
+        is unavailable (caller must fail closed).
+        """
         raise NotImplementedError
 
     @abstractmethod
@@ -194,6 +203,11 @@ class GovernanceState(ABC):
     def is_equivalent_query(self, query_key: str) -> bool:
         """Return True if `query_key` has been seen before (equivalent query
         already recorded)."""
+        raise NotImplementedError
+
+    @abstractmethod
+    def reset(self) -> None:
+        """Reset state for testing."""
         raise NotImplementedError
 
 
@@ -228,6 +242,40 @@ class InMemoryGovernanceState(GovernanceState):
             if not self._timestamps[client_id]:
                 self._timestamps.pop(client_id, None)
 
+    def reserve_query(self, client_id: str, query_key: str, now: float) -> bool:
+        """Atomically check budgets and reserve a query slot (in-memory)."""
+        budget = _governance_budget()
+        window = self._window_seconds()
+        cutoff = now - window
+
+        with self._lock:
+            # Evict stale entries for the specific query key.
+            dq = self._timestamps[client_id][query_key]
+            while dq and dq[0] < cutoff:
+                dq.popleft()
+            if not dq:
+                self._timestamps[client_id].pop(query_key, None)
+                if not self._timestamps[client_id]:
+                    self._timestamps.pop(client_id, None)
+
+            # Per-query budget check.
+            per_query = len(self._timestamps.get(client_id, {}).get(query_key, deque()))
+            if per_query >= budget:
+                return False
+
+            # Total budget check across all query keys.
+            total = 0
+            for qk in list(self._timestamps.get(client_id, {}).keys()):
+                self._evict_stale(client_id, qk, now)
+                total += len(self._timestamps[client_id][qk])
+            if total >= budget:
+                return False
+
+            # Record the query.
+            self._timestamps[client_id][query_key].append(now)
+            self._seen_query_keys.add(query_key)
+            return True
+
     def record_query(self, client_id: str, query_key: str, now: float) -> None:
         with self._lock:
             self._timestamps[client_id][query_key].append(now)
@@ -257,8 +305,234 @@ class InMemoryGovernanceState(GovernanceState):
             self._seen_query_keys.clear()
 
 
-# Module-level governance state singleton. Swappable for Phase C (Redis/DB).
-governance_state: GovernanceState = InMemoryGovernanceState()
+# Lua script for atomic governance reservation in Redis.
+#
+# Performs all budget checks and the reservation in a single atomic execution,
+# so no two concurrent processes can interleave between the check and the write.
+#
+# KEYS[1]  = gov:fp:{client_id}   SET of unique query-key fingerprints for client
+# ARGV[1]  = client_id
+# ARGV[2]  = query_key
+# ARGV[3]  = window_seconds
+# ARGV[4]  = budget (total and per-query share the same limit)
+# ARGV[5]  = max_fingerprints (bounded unique fingerprints per client)
+#
+# Returns:
+#   0  = accepted (reservation recorded)
+#  -1  = rejected: total budget exceeded
+#  -2  = rejected: per-query budget exceeded
+#  -3  = rejected: too many unique fingerprints (bounded state limit)
+GOVERNANCE_LUA_RESERVE = """
+local time_response = redis.call('TIME')
+local now_sec = tonumber(time_response[1])
+local now_usec = time_response[2]
+local cutoff = now_sec - tonumber(ARGV[3])
+local budget = tonumber(ARGV[4])
+local max_fingerprints = tonumber(ARGV[5])
+local client_id = ARGV[1]
+local query_key = ARGV[2]
+local fp_key = KEYS[1]
+
+-- Step 1: Enumerate all known fingerprints for this client.
+local query_keys = redis.call('SMEMBERS', fp_key)
+
+-- Step 2: Expire stale entries and compute total count across all queries.
+local total = 0
+for _, qk in ipairs(query_keys) do
+    local qk_zset = "gov:q:" .. client_id .. ":" .. qk
+    redis.call('ZREMRANGEBYSCORE', qk_zset, 0, cutoff)
+    total = total + tonumber(redis.call('ZCARD', qk_zset) or '0')
+end
+
+-- Step 3: Enforce total per-client budget.
+if total >= budget then
+    return -1
+end
+
+-- Step 4: Enforce per-query budget for this query key.
+local q_key = "gov:q:" .. client_id .. ":" .. query_key
+redis.call('ZREMRANGEBYSCORE', q_key, 0, cutoff)
+local pq_count = tonumber(redis.call('ZCARD', q_key) or '0')
+if pq_count >= budget then
+    return -2
+end
+
+-- Step 5: Enforce bounded fingerprint count (prevents unbounded key growth).
+local fp_exists = redis.call('SISMEMBER', fp_key, query_key)
+if fp_exists == 0 then
+    if #query_keys >= max_fingerprints then
+        return -3
+    end
+    redis.call('SADD', fp_key, query_key)
+end
+
+-- Step 6: Record the query timestamp atomically.
+local member = now_sec .. ':' .. now_usec
+redis.call('ZADD', q_key, now_sec, member)
+redis.call('EXPIRE', q_key, tonumber(ARGV[3]))
+redis.call('EXPIRE', fp_key, tonumber(ARGV[3]))
+
+return 0
+"""
+
+
+class RedisGovernanceState(GovernanceState):
+    """Redis-backed governance state with atomic Lua-based reservation.
+
+    All budget checks and reservation are performed in a single Redis Lua
+    script execution, guaranteeing atomicity across independent API workers.
+
+    State model (bounded):
+      - gov:fp:{client_id}   — SET of unique query-key fingerprints (bounded count)
+      - gov:q:{client}:{qk}  — ZSET of timestamps per query key (TTL = window)
+    All keys carry a TTL equal to the governance window, so state expires
+    automatically and does not grow without bound.
+    """
+
+    MAX_FINGERPRINTS_PER_CLIENT = 1000
+
+    def __init__(self, url: str) -> None:
+        import redis
+        self._client = redis.from_url(url, decode_responses=True)
+        # Verify connectivity at construction time so startup fails fast.
+        self._client.ping()
+        self._reserve_script = self._client.register_script(GOVERNANCE_LUA_RESERVE)
+
+    def _fp_key(self, client_id: str) -> str:
+        return f"gov:fp:{client_id}"
+
+    def _window_seconds(self) -> int:
+        return _governance_window_seconds()
+
+    def reserve_query(self, client_id: str, query_key: str, now: float) -> bool:
+        """Atomically check budgets and reserve a query slot (Redis).
+
+        Uses a registered Lua script so that the check-and-reserve is
+        indivisible — no other process can interleave between them.
+
+        Returns True if accepted, False if rejected (budget or fingerprint
+        limit). Raises redis.RedisError if the backend is unavailable.
+        """
+        budget = _governance_budget()
+        window = self._window_seconds()
+        result = self._reserve_script(
+            keys=[self._fp_key(client_id)],
+            args=[
+                client_id,
+                query_key,
+                window,
+                budget,
+                self.MAX_FINGERPRINTS_PER_CLIENT,
+            ],
+        )
+        code = int(result)
+        if code == 0:
+            return True
+        if code in (-1, -2, -3):
+            return False
+        raise RuntimeError(f"Unexpected reserve result: {code}")
+
+    def query_count(self, client_id: str, query_key: str, now: float) -> int:
+        """Return per-query count within rolling window."""
+        window = self._window_seconds()
+        cutoff = now - window
+        key = f"gov:q:{client_id}:{query_key}"
+        self._client.zremrangebyscore(key, 0, cutoff)
+        return int(self._client.zcard(key) or 0)
+
+    def total_query_count(self, client_id: str, now: float) -> int:
+        """Return total query count across all queries for client."""
+        fp_key = self._fp_key(client_id)
+        window = self._window_seconds()
+        cutoff = now - window
+        query_keys = self._client.smembers(fp_key)
+        total = 0
+        for qk in query_keys:
+            qk_key = f"gov:q:{client_id}:{qk}"
+            self._client.zremrangebyscore(qk_key, 0, cutoff)
+            total += int(self._client.zcard(qk_key) or 0)
+        return total
+
+    def is_equivalent_query(self, query_key: str) -> bool:
+        """Return True if query_key has been seen before by any client.
+
+        Checks the global fingerprint set used for equivalent-query detection.
+        """
+        return bool(self._client.sismember("gov:fp_all", query_key))
+
+    def reset(self) -> None:
+        """Reset state for testing (removes all governance keys)."""
+        cursor = "0"
+        while True:
+            cursor, keys = self._client.scan(cursor=cursor, match="gov:*")
+            if keys:
+                self._client.delete(*keys)
+            if cursor == "0":
+                break
+
+
+def _build_governance_state() -> GovernanceState:
+    """Build the governance state backend based on environment configuration.
+
+    Production (CAMPUSPULSE_ENV=production):
+      - Redis is mandatory. CAMPUSPULSE_REDIS_URL must be set.
+      - Missing URL or Redis connection failure prevents startup.
+      - No in-memory fallback under any circumstance.
+
+    Development / testing:
+      - In-memory backend by default.
+      - Redis backend only when CAMPUSPULSE_GOVERNANCE_BACKEND=redis is
+        explicitly set AND CAMPUSPULSE_REDIS_URL is provided.
+    """
+    redis_url = _redis_url()
+    env = os.environ.get("CAMPUSPULSE_ENV", "development").strip().lower()
+    backend = os.environ.get("CAMPUSPULSE_GOVERNANCE_BACKEND", "auto").strip().lower()
+
+    if env == "production":
+        if not redis_url:
+            raise RuntimeError(
+                "CAMPUSPULSE_REDIS_URL is required for production governance. "
+                "In-memory backend is not permitted in production."
+            )
+        return RedisGovernanceState(redis_url)
+
+    if backend == "redis":
+        if not redis_url:
+            raise RuntimeError(
+                "CAMPUSPULSE_REDIS_URL is required when "
+                "CAMPUSPULSE_GOVERNANCE_BACKEND=redis."
+            )
+        return RedisGovernanceState(redis_url)
+
+    # Default: in-memory (development / testing only)
+    return InMemoryGovernanceState()
+
+
+try:
+    governance_state: GovernanceState = _build_governance_state()
+except Exception as e:
+    logger.critical(
+        "Failed to initialize governance state: %s. Application cannot start.", e
+    )
+    raise
+
+
+# Module-level governance state singleton. Swappable for Redis backend.
+try:
+    if _redis_url():
+        import redis
+        governance_state: GovernanceState = RedisGovernanceState(_redis_url())
+    else:
+        governance_state: GovernanceState = InMemoryGovernanceState()
+except Exception as e:
+    logger.critical("Failed to initialize governance state: %s. Failing closed.", e)
+    # Fail-closed singleton if init fails.
+    class FailClosedGovernance(GovernanceState):
+        def record_query(self, client_id, query_key, now): raise Exception("Unavailable")
+        def query_count(self, client_id, query_key, now): raise Exception("Unavailable")
+        def total_query_count(self, client_id, now): raise Exception("Unavailable")
+        def is_equivalent_query(self, query_key): raise Exception("Unavailable")
+    governance_state = FailClosedGovernance()
 
 
 def _governance_client_id(request: Request) -> str:

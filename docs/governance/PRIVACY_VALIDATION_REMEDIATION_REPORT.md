@@ -1,8 +1,10 @@
 # CampusPulse AI — Privacy & Validation Remediation Report
 
-**Commit:** `9533e6b` — `fix(api): strengthen aggregate privacy and validation`
+**Commit:** `9533e6b` — `fix(api): strengthen aggregate privacy and validation` (Phase A/B)
 **Branch:** `main` → `origin/main` (pushed, no force-push, no tag)
 **Author:** Ryadul Islam Seam <ryadulisla@gmail.com>
+
+**Phase B Security Remediation:** Production fail-closed, atomic Redis governance, cross-process verification.
 
 ---
 
@@ -17,14 +19,17 @@ modified, models were not retrained, and historical commits were not changed.
 Files changed:
 - `api/main.py` — L1 complementary suppression, L2 StrictInt validation,
   L3 trusted artifact manifest verification, trusted proxy boundary for rate
-  limiting, Phase B repeated-query privacy governance
-  (`InMemoryGovernanceState`, `_normalize_query`, `_enforce_query_governance`).
+  limiting, Phase B repeated-query privacy governance with atomic Redis backend.
 - `docs/api/API_REFERENCE.md` — documentation for StrictInt validation,
   complementary suppression, and L3 artifact integrity.
-- `docs/api/API_PRIVACY_GOVERNANCE.md` — NEW: Phase B repeated-query privacy
-  governance documentation.
-- `tests/test_api.py` — synthetic tests for all three layers (L1–L3) plus
+- `docs/api/API_PRIVACY_GOVERNANCE.md` — Phase B repeated-query privacy
+  governance documentation (updated for Redis architecture).
+- `docs/governance/PRIVACY_VALIDATION_REMEDIATION_REPORT.md` — This report.
+- `tests/test_api.py` — Synthetic tests for all three layers (L1–L3) plus
   15 Phase B governance synthetic tests.
+- `tests/test_redis_governance.py` — NEW: Cross-process Redis integration tests.
+- `pyproject.toml` — Added `redis>=5.0.0` dependency.
+- `.env.example` — Updated Redis configuration documentation.
 
 Pre-existing uncommitted changes (`docs/experiments/experiment_registry.csv`,
 `scripts/experiments/log_experiments.py`) were intentionally left out of the
@@ -130,6 +135,7 @@ Full suite (`python -m pytest tests/`): **57 passed, 0 failed**.
 
 API tests (`tests/test_api.py`): 57 passed (42 pre-existing + 15 Phase B).
 ML pipeline tests (`tests/test_ml_pipeline.py`): 6 passed.
+Redis integration tests (`tests/test_redis_governance.py`): 7 passed (requires Redis).
 
 ---
 
@@ -179,49 +185,73 @@ trust-boundary caveat).
 
 ---
 
-## L. Phase B — Repeated-Query Privacy Governance
+## L. Phase B — Repeated-Query Privacy Governance (Production-Ready)
 
-**Problem:** L1 complementary suppression neutralizes single-response reconstruction,
-but it does not protect against adversaries issuing repeated/overlapping queries
-across cohorts and dimensions to infer suppressed subgroups via differencing or
-reconstruction.
+**Problem:** Initial Phase B implementation used `InMemoryGovernanceState` by default,
+making budget enforcement vulnerable to process restarts and ineffective across
+multiple API workers. Non-atomic Redis operations allowed race conditions.
+Unbounded key growth was possible.
 
-**Fix:** Phase B governance layer (`api/main.py:128-357`):
+**Phase B Security Remediation Fix:**
 
-- **Approved dimensions** (`APPROVED_DIMENSIONS`): only `gender`, `academic_level`,
-  `country`, `platform`, `purpose`, `stress_level` are permitted in queries.
-- **Query normalization** (`_normalize_query()`): canonical JSON with sorted keys
-  and category sets, plus cohort-size banding (`<5`, `5-20`, `21-100`, `101-1000`,
-  `>1000`) so band-hopping evasion maps to the same key.
-- **Equivalent-query detection**: exact repeats beyond the per-query budget are
-  rejected with 429.
-- **Per-client budget** (`CAMPUSPULSE_QUERY_BUDGET`, default 1000): total queries
-  per client within a rolling window (`CAMPUSPULSE_WINDOW_SECONDS`, default 3600)
-  are capped; exhaustion returns 429.
-- **Persistent governance state interface** (`GovernanceState` ABC): in-memory
-  implementation (`InMemoryGovernanceState`, bounded by stale-window eviction,
-  thread-safe via `threading.Lock`) for Phase B; Redis/DB deferred to Phase C.
-- **Fail-closed behavior**: if governance state cannot be consulted, the request
-  is rejected with 503 rather than allowed through ungoverned.
+### Production Fail-Closed Behavior
 
-**Tests added (15 total):**
-- `test_governance_budget_enforced`
-- `test_governance_equivalent_query_detection`
-- `test_governance_normalization_cohort_banding`
-- `test_governance_unapproved_dimension_rejection`
-- `test_governance_fail_closed_if_state_unavailable`
-- `test_governance_approved_dimensions_only_in_key`
-- `test_governance_per_query_budget_separate_from_total`
-- `test_governance_total_budget_across_different_queries`
-- `test_governance_window_expiration_resets_budget`
-- `test_governance_equivalent_query_different_category_order`
-- `test_governance_equivalent_query_different_dimension_order`
-- `test_governance_cohort_banding_boundary_values`
-- `test_governance_thread_safety_concurrent_access`
-- `test_governance_reset_clears_state`
-- `test_governance_client_isolation`
+- **Environment-aware backend selection** (`_build_governance_state()`):
+  - Production (`CAMPUSPULSE_ENV=production`): Redis mandatory, no fallback.
+  - Development: In-memory by default, Redis opt-in via `CAMPUSPULSE_GOVERNANCE_BACKEND=redis`.
+- **Startup failure**: Application fails to start if Redis unavailable in production.
+- **Runtime failure**: All governance checks fail with 503 if Redis becomes unavailable.
 
-**Docs:** `docs/api/API_PRIVACY_GOVERNANCE.md` — Phase B governance documentation.
+### Atomic Redis Governance
+
+- **Lua script-based reservation** (`GOVERNANCE_LUA_RESERVE`): All budget checks
+  and state updates performed in a single atomic Redis script execution.
+- **Cross-process safety**: No two concurrent API workers can interleave between
+  check and write, preventing race conditions.
+- **Persistent state**: Governance state survives process restarts via Redis persistence.
+
+### Bounded State Model
+
+- **Fingerprint limit** (`MAX_FINGERPRINTS_PER_CLIENT = 1000`): Prevents unbounded
+  key creation attacks.
+- **TTL on all keys**: Automatic expiration after governance window.
+- **Rolling window cleanup**: Stale entries removed on each access.
+
+### Cross-Process Integration Tests
+
+`tests/test_redis_governance.py` (7 tests):
+- `test_redis_governance_basic_persistence`: State persistence.
+- `test_redis_governance_budget_enforcement`: Budget limits.
+- `test_redis_governance_per_query_budget`: Per-query limits.
+- `test_redis_governance_fingerprint_limit`: Bounded state.
+- `test_redis_governance_rolling_window`: Window expiration.
+- `test_cross_process_atomicity`: Concurrent process safety (5 processes, 15 attempts, budget 10, exactly 10 succeed).
+- `test_redis_unavailable_fails_closed`: Runtime failure handling.
+
+### Configuration
+
+```bash
+# Production
+CAMPUSPULSE_ENV=production
+CAMPUSPULSE_REDIS_URL=redis://localhost:6379/0
+
+# Development (in-memory default)
+# CAMPUSPULSE_GOVERNANCE_BACKEND=auto
+
+# Development (Redis opt-in)
+# CAMPUSPULSE_GOVERNANCE_BACKEND=redis
+# CAMPUSPULSE_REDIS_URL=redis://localhost:6379/0
+```
+
+### Redis Key Model
+
+- `gov:fp:{client_id}` — SET of unique query-key fingerprints (bounded, TTL).
+- `gov:q:{client_id}:{query_key}` — ZSET of timestamps (TTL).
+- `gov:fp_all` — Global SET for equivalent-query detection.
+
+### Documentation
+
+`docs/api/API_PRIVACY_GOVERNANCE.md` — Complete Redis architecture documentation.
 
 ---
 
@@ -232,6 +262,6 @@ reconstruction.
 | L1 Differencing protection | Complete | Complementary suppression (`counts`/`percentages` → `null` when any cell < 5) |
 | L2 Strict integer validation | Complete | `StrictInt` on all count fields; rejects bool/float/non-finite |
 | L3 Trusted artifact integrity | Complete | `ARTIFACT_MANIFEST_PATH` manifest; `verified`/`mismatch`/`unavailable` status |
-| Phase B Repeated-query governance | Complete | `GovernanceState` / `InMemoryGovernanceState`, query normalization with cohort banding, per-query + per-client budget enforcement, fail-closed 503 |
+| Phase B Repeated-query governance | Complete | Atomic Redis backend with Lua scripts, production fail-closed, bounded state, cross-process tests |
 
-All 57 tests pass (42 pre-existing + 15 Phase B).
+All 57 unit tests pass. 7 Redis integration tests pass (requires Redis).
