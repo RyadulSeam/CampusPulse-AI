@@ -58,7 +58,7 @@ def test_redis_governance_basic_persistence(redis_url):
 
 def test_redis_governance_budget_enforcement(redis_url):
     """Verify budget enforcement blocks queries beyond limit."""
-    os.environ["CAMPUSPULSE_GOVERNANCE_BUDGET"] = "3"
+    os.environ["CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET"] = "3"
     try:
         state = RedisGovernanceState(redis_url)
         client_id = "budget-test-client"
@@ -73,12 +73,12 @@ def test_redis_governance_budget_enforcement(redis_url):
         result = state.reserve_query(client_id, "query-overflow", now)
         assert result is False, "4th query should be rejected"
     finally:
-        os.environ.pop("CAMPUSPULSE_GOVERNANCE_BUDGET", None)
+        os.environ.pop("CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET", None)
 
 
 def test_redis_governance_per_query_budget(redis_url):
     """Verify per-query budget enforcement."""
-    os.environ["CAMPUSPULSE_GOVERNANCE_BUDGET"] = "3"
+    os.environ["CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET"] = "3"
     try:
         state = RedisGovernanceState(redis_url)
         client_id = "per-query-test"
@@ -94,7 +94,7 @@ def test_redis_governance_per_query_budget(redis_url):
         result = state.reserve_query(client_id, query_key, now)
         assert result is False, "4th identical query should be rejected"
     finally:
-        os.environ.pop("CAMPUSPULSE_GOVERNANCE_BUDGET", None)
+        os.environ.pop("CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET", None)
 
 
 def test_redis_governance_fingerprint_limit(redis_url):
@@ -117,8 +117,8 @@ def test_redis_governance_fingerprint_limit(redis_url):
 
 def test_redis_governance_rolling_window(redis_url):
     """Verify rolling window expiration."""
-    os.environ["CAMPUSPULSE_GOVERNANCE_BUDGET"] = "2"
-    os.environ["CAMPUSPULSE_GOVERNANCE_WINDOW"] = "60"
+    os.environ["CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET"] = "2"
+    os.environ["CAMPUSPULSE_GOVERNANCE_WINDOW_SECONDS"] = "60"
     try:
         state = RedisGovernanceState(redis_url)
         client_id = "window-test"
@@ -137,8 +137,8 @@ def test_redis_governance_rolling_window(redis_url):
         # Old queries should be expired, new query should succeed.
         assert state.reserve_query(client_id, "q3", future) is True
     finally:
-        os.environ.pop("CAMPUSPULSE_GOVERNANCE_BUDGET", None)
-        os.environ.pop("CAMPUSPULSE_GOVERNANCE_WINDOW", None)
+        os.environ.pop("CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET", None)
+        os.environ.pop("CAMPUSPULSE_GOVERNANCE_WINDOW_SECONDS", None)
 
 
 def test_cross_process_atomicity(redis_url):
@@ -147,7 +147,7 @@ def test_cross_process_atomicity(redis_url):
     This test spawns multiple processes that concurrently attempt to reserve
     queries, verifying that the Lua script prevents race conditions.
     """
-    os.environ["CAMPUSPULSE_GOVERNANCE_BUDGET"] = "10"
+    os.environ["CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET"] = "10"
     try:
         # Create a script that processes will run.
         script = f'''
@@ -207,7 +207,7 @@ print(",".join(str(r) for r in results))
             if os.path.exists(script_path):
                 os.remove(script_path)
     finally:
-        os.environ.pop("CAMPUSPULSE_GOVERNANCE_BUDGET", None)
+        os.environ.pop("CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET", None)
 
 
 def test_redis_unavailable_fails_closed():
