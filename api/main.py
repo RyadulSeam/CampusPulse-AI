@@ -370,8 +370,14 @@ if fp_exists == 0 then
     redis.call('SADD', fp_key, query_key)
 end
 
--- Step 6: Record the query timestamp atomically.
-local member = now_sec .. ':' .. now_usec
+-- Step 6: Generate a unique sequence number for this reservation
+-- to ensure unique ZSET members even when now is identical.
+local seq_key = "gov:seq:" .. client_id
+local seq = redis.call('INCR', seq_key)
+redis.call('EXPIRE', seq_key, tonumber(ARGV[3]))
+
+-- Step 7: Record the query timestamp atomically.
+local member = now_sec .. ':' .. now_usec .. ':' .. seq
 redis.call('ZADD', q_key, now_sec, member)
 redis.call('EXPIRE', q_key, tonumber(ARGV[3]))
 redis.call('EXPIRE', fp_key, tonumber(ARGV[3]))
