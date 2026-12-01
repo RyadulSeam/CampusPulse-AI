@@ -48,17 +48,23 @@ Covered by `docs/API_DEPLOYMENT_SECURITY.md`: env var table, fail-closed product
 ### R7 — Independent read-only audit (DONE)
 Independent Phase D Final Acceptance Reconciliation performed; no HIGH/MEDIUM code findings; D3 dependency vulnerability remediated. Audit reports attached/retained separately.
 
-### R8 — Git review/commit/push (PENDING)
-- Base: commit `6d1aba8` = origin/main.
+### R8 — Git review/commit/push (DONE)
+- Base: commit `6d1aba8` = origin/main; remediation committed as `0d8f086`, CI fix committed as `5df576c`.
+- Latest commit `5df576c` pushed to origin/main (fast-forward; HEAD = origin/main).
 - Commit identity: Ryadul Islam Seam <ryadulisla@gmail.com>.
 - Only Phase D remediation files staged; unrelated pre-existing changes (`docs/experiments/experiment_registry.csv`, `scripts/experiments/log_experiments.py`) and untracked files (`FINAL_AUDIT_REPORT.md`, `MEMORY.md`, `memory/`, `models/artifact_manifest.json`, `step6_logs.zip`) NOT staged or committed.
 - No tag, no `Co-Authored-By`, no force-push, no history rewrite.
 
-### R9 — Remote CI verification (PENDING)
-Verify GitHub Actions CI passes against the exact latest commit SHA after push.
+### R9 — Remote CI verification (DONE)
+GitHub Actions CI run for commit `5df576c` passed against real `redis:7-alpine` service — zero skips, explicit Redis integration evidence recorded. CI green on latest commit SHA.
 
-### R10 — Final deployment acceptance classification (PENDING)
-Production readiness declared only after R8/R9 evidence confirmed; do not auto-claim public readiness.
+### R10 — Final deployment acceptance classification (DONE — APPROVED)
+Production readiness declared after R8/R9 evidence confirmed:
+- HEAD = origin/main = `5df576c`, CI green on exact latest commit SHA.
+- Test suite green: 69 passed / 12 skipped (Redis integration tests skip locally only; run against real Redis in CI) / 0 failures.
+- Independent audit clean: no HIGH/MEDIUM code findings.
+- All constraints honored: no tag, no `Co-Authored-By`, no force-push/history rewrite, no secret exposure, aggregate-only API surface preserved.
+- Do not auto-claim public readiness beyond this acceptance decision.
 
 ### R11 — Final remediation & re-verification report (DONE — this document)
 
