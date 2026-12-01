@@ -316,6 +316,11 @@ class InMemoryGovernanceState(GovernanceState):
 # ARGV[3]  = window_seconds
 # ARGV[4]  = budget (total and per-query share the same limit)
 # ARGV[5]  = max_fingerprints (bounded unique fingerprints per client)
+# ARGV[6]  = now (epoch seconds as float, supplied by the caller so the
+#            rolling-window cutoff and recorded timestamp honor the caller's
+#            clock instead of the Redis server clock — required for correct
+#            behavior across workers with skewed clocks and for deterministic
+#            window-expiry testing)
 #
 # Returns:
 #   0  = accepted (reservation recorded)
@@ -323,9 +328,8 @@ class InMemoryGovernanceState(GovernanceState):
 #  -2  = rejected: per-query budget exceeded
 #  -3  = rejected: too many unique fingerprints (bounded state limit)
 GOVERNANCE_LUA_RESERVE = """
-local time_response = redis.call('TIME')
-local now_sec = tonumber(time_response[1])
-local now_usec = time_response[2]
+local now_sec = math.floor(tonumber(ARGV[6]))
+local now_usec = math.floor((tonumber(ARGV[6]) - now_sec) * 1000000)
 local cutoff = now_sec - tonumber(ARGV[3])
 local budget = tonumber(ARGV[4])
 local max_fingerprints = tonumber(ARGV[5])
@@ -424,6 +428,7 @@ class RedisGovernanceState(GovernanceState):
                 window,
                 budget,
                 self.MAX_FINGERPRINTS_PER_CLIENT,
+                now,
             ],
         )
         code = int(result)
