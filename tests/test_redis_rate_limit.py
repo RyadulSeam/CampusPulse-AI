@@ -129,13 +129,14 @@ from api.main import RedisRateLimiter
 import time
 
 limiter = RedisRateLimiter("{redis_url}")
+# All processes hammer the SAME client ID so they compete for the same budget.
 client_id = "concurrent-client"
 now = time.time()
 
 # Each process tries to reserve 3 requests.
 results = []
 for i in range(3):
-    accepted, _ = limiter.check_limit(f"{client_id}-proc-{{i}}", now)
+    accepted, _ = limiter.check_limit(client_id, now)
     results.append(accepted)
 
 # Print results for parent to collect.
