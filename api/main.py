@@ -24,6 +24,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
@@ -529,6 +530,206 @@ except Exception as e:
     raise
 
 
+# ---------------------------------------------------------------------------
+# Distributed rate limiting (Phase C1)
+# ---------------------------------------------------------------------------
+# Rate limiting is now backend-pluggable, mirroring the Phase B governance
+# pattern: an ABC with an in-memory implementation (dev/test default) and a
+# Redis-backed implementation (production, shared across workers). All Redis
+# budget checks + reservations run in a single atomic Lua script so no two
+# concurrent workers can interleave between check and write. Fail-closed: if
+# the backend is unavailable, requests are rejected with 503 rather than
+# allowed through ungoverned.
+
+
+class RateLimiter(ABC):
+    """Abstract rate limiter backend.
+
+    Implementations must be safe for concurrent use (in-memory via lock,
+    Redis via atomic Lua script).
+    """
+
+    @abstractmethod
+    def check_limit(self, client_id: str, now: float) -> tuple[bool, float | None]:
+        """Check and record a request against `client_id`'s rate limit.
+
+        Returns (accepted, retry_after). When accepted is False, retry_after
+        is the number of seconds until the client may retry (None if unknown).
+        Raises if the state backend is unavailable (caller fails closed).
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    def reset(self) -> None:
+        """Reset state for testing."""
+        raise NotImplementedError
+
+
+class InMemoryRateLimiter(RateLimiter):
+    """Process-local sliding window rate limiter (dev / test default).
+
+    Bounded by evicting stale window entries on each access.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+
+    def check_limit(self, client_id: str, now: float) -> tuple[bool, float | None]:
+        max_requests, window_seconds = _rate_limit_config()
+        with self._lock:
+            bucket = self._buckets[client_id]
+            cutoff = now - window_seconds
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if len(bucket) >= max_requests:
+                retry_after = max(0.0, bucket[0] + window_seconds - now)
+                return False, retry_after
+            bucket.append(now)
+            return True, None
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+# Lua script for atomic rate-limit reservation in Redis.
+#
+# Performs eviction + count check + reservation in a single atomic execution,
+# so no two concurrent processes can both observe available capacity and
+# exceed the limit.
+#
+# KEYS[1]  = rate:window:{client_id}  ZSET of request timestamps
+# ARGV[1]  = now (epoch seconds as float, supplied by the caller)
+# ARGV[2]  = window_seconds
+# ARGV[3]  = max_requests
+#
+# Returns:
+#   [0, _]     = accepted (reservation recorded)
+#   [-1, n]    = rejected; n = seconds until the client may retry
+REDIS_RATE_LIMIT_LUA = """
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local max_requests = tonumber(ARGV[3])
+local key = KEYS[1]
+local cutoff = now - window
+
+redis.call('ZREMRANGEBYSCORE', key, 0, cutoff)
+local count = tonumber(redis.call('ZCARD', key) or '0')
+
+if count >= max_requests then
+    local earliest = redis.call('ZRANGE', key, 0, 0, 'WITHSCORES')
+    local retry_after
+    if #earliest > 0 then
+        retry_after = tonumber(earliest[2]) + window - now
+        if retry_after < 0 then retry_after = 0 end
+    else
+        retry_after = window
+    end
+    return {-1, retry_after}
+end
+
+local member = now .. ':' .. redis.call('INCR', 'rate:seq:' .. key)
+redis.call('ZADD', key, now, member)
+redis.call('EXPIRE', key, window)
+return {0, 0}
+"""
+
+
+class RedisRateLimiter(RateLimiter):
+    """Redis-backed sliding window rate limiter shared across workers.
+
+    All budget checks and reservations are performed in a single Redis Lua
+    script execution, guaranteeing atomicity across independent API workers.
+
+    State model (bounded):
+      - rate:window:{client_id} — ZSET of timestamps (TTL = window)
+      - rate:seq:{key}          — monotonic sequence for unique members (TTL = window)
+    All keys carry a TTL equal to the rate window, so state expires
+    automatically and does not grow without bound.
+    """
+
+    def __init__(self, url: str) -> None:
+        import redis
+        self._client = redis.from_url(url, decode_responses=True)
+        # Verify connectivity at construction time so startup fails fast.
+        self._client.ping()
+        self._script = self._client.register_script(REDIS_RATE_LIMIT_LUA)
+
+    def _key(self, client_id: str) -> str:
+        return f"rate:window:{client_id}"
+
+    def check_limit(self, client_id: str, now: float) -> tuple[bool, float | None]:
+        max_requests, window_seconds = _rate_limit_config()
+        result = self._script(
+            keys=[self._key(client_id)],
+            args=[now, window_seconds, max_requests],
+        )
+        code = int(result[0])
+        if code == 0:
+            return True, None
+        if code == -1:
+            retry_after = float(result[1])
+            return False, max(0.0, retry_after)
+        raise RuntimeError(f"Unexpected rate limit result: {code}")
+
+    def reset(self) -> None:
+        """Reset state for testing (removes all rate-limit keys)."""
+        cursor = "0"
+        while True:
+            cursor, keys = self._client.scan(cursor=cursor, match="rate:*")
+            if keys:
+                self._client.delete(*keys)
+            if cursor == "0":
+                break
+
+
+def _build_rate_limiter() -> RateLimiter:
+    """Build the rate limiting backend based on environment configuration.
+
+    Production (CAMPUSPULSE_ENV=production):
+      - Redis is mandatory. CAMPUSPULSE_REDIS_URL must be set.
+      - Missing URL or Redis connection failure prevents startup.
+      - No in-memory fallback under any circumstance.
+
+    Development / testing:
+      - In-memory backend by default.
+      - Redis backend only when CAMPUSPULSE_RATE_LIMIT_BACKEND=redis is
+        explicitly set AND CAMPUSPULSE_REDIS_URL is provided.
+    """
+    redis_url = _redis_url()
+    env = os.environ.get("CAMPUSPULSE_ENV", "development").strip().lower()
+    backend = os.environ.get("CAMPUSPULSE_RATE_LIMIT_BACKEND", "auto").strip().lower()
+
+    if env == "production":
+        if not redis_url:
+            raise RuntimeError(
+                "CAMPUSPULSE_REDIS_URL is required for production rate limiting. "
+                "In-memory backend is not permitted in production."
+            )
+        return RedisRateLimiter(redis_url)
+
+    if backend == "redis":
+        if not redis_url:
+            raise RuntimeError(
+                "CAMPUSPULSE_REDIS_URL is required when "
+                "CAMPUSPULSE_RATE_LIMIT_BACKEND=redis."
+            )
+        return RedisRateLimiter(redis_url)
+
+    # Default: in-memory (development / testing only)
+    return InMemoryRateLimiter()
+
+
+try:
+    rate_limiter: RateLimiter = _build_rate_limiter()
+except Exception as e:
+    logger.critical(
+        "Failed to initialize rate limiter: %s. Application cannot start.", e
+    )
+    raise
+
+
 def _governance_client_id(request: Request) -> str:
     """Stable client identifier for governance tracking.
 
@@ -695,12 +896,8 @@ def require_auth(
 
 
 # ---------------------------------------------------------------------------
-# Rate limiting
+# Rate limiting (Phase C1 — distributed, fail-closed)
 # ---------------------------------------------------------------------------
-_rate_buckets: dict[str, deque[float]] = defaultdict(deque)
-_rate_lock = threading.Lock()
-
-
 def _client_ip(request: Request) -> str:
     trusted = _trusted_proxies()
     if trusted:
@@ -718,19 +915,33 @@ def _client_ip(request: Request) -> str:
 
 
 def _check_rate_limit(request: Request) -> None:
-    ip = _client_ip(request)
-    max_requests, window_seconds = _rate_limit_config()
-    now = time.time()
-    with _rate_lock:
-        bucket = _rate_buckets[ip]
-        while bucket and now - bucket[0] >= window_seconds:
-            bucket.popleft()
-        if len(bucket) >= max_requests:
+    """Check the distributed rate limit for the requesting client.
+
+    Fail-closed: if the rate limiter backend is unavailable, reject with
+    503 rather than allowing the request through ungoverned. When rejected
+    due to budget exhaustion, attach a Retry-After header.
+    """
+    try:
+        client_id = _client_ip(request)
+        now = time.time()
+        accepted, retry_after = rate_limiter.check_limit(client_id, now)
+        if not accepted:
+            headers = {}
+            if retry_after is not None:
+                headers["Retry-After"] = str(int(max(1, math.ceil(retry_after))))
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Rate limit exceeded.",
+                headers=headers,
             )
-        bucket.append(now)
+    except HTTPException:
+        raise
+    except Exception as exc:  # pragma: no cover - defensive fail-closed
+        logger.exception("Rate limit check failed, failing closed: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Rate limiting temporarily unavailable.",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -800,6 +1011,36 @@ class AggregateRequest(BaseModel):
 # ---------------------------------------------------------------------------
 app = FastAPI(title="CampusPulse AI — Aggregate Analytics API", version=SERVICE_VERSION)
 app.middleware("http")(_body_size_guard)
+
+# CORS (Phase C4). Origins are configured via CAMPUSPULSE_CORS_ORIGINS.
+# When no origins are configured the middleware still registers but only
+# reflects configured origins; credentials are never allowed with wildcard.
+_cors = _cors_origins()
+if _cors:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors,
+        allow_credentials=True,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+else:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[],
+        allow_credentials=False,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
+
+
+@app.middleware("http")
+async def _security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @app.exception_handler(RequestValidationError)

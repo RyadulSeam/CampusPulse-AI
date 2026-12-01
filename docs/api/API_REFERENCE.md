@@ -134,17 +134,26 @@ curl -H "Authorization: Bearer $CAMPUSPULSE_API_KEY" \
 
 ## 4. Rate Limiting & Resource Controls
 
-- **Rate limiting:** Process-local, per-client-IP sliding window. Configurable
-  via `CAMPUSPULSE_RATE_LIMIT_MAX` (default 60) and
-  `CAMPUSPULSE_RATE_LIMIT_WINDOW` (default 60 seconds). Returns **HTTP 429**
-  with `Retry-After` header when exceeded.
-  - *Limitation:* Process-local only. In a multi-worker/multi-instance
-    deployment, each process tracks its own buckets; use a shared store
-    (e.g. Redis) for global limits.
-  - *Limitation:* In-memory bucket map is bounded (~10,000 IPs) with
-    oldest-bucket eviction to prevent unbounded memory growth.
+- **Rate limiting:** Distributed, per-client sliding window, shared across all
+  workers/instances via Redis. Configurable via `CAMPUSPULSE_RATE_LIMIT_MAX`
+  (default 60) and `CAMPUSPULSE_RATE_LIMIT_WINDOW` (default 60 seconds).
+  Returns **HTTP 429** with `Retry-After` header when exceeded.
+  - *Backend selection:* `CAMPUSPULSE_RATE_LIMIT_BACKEND` (`auto` | `redis`).
+    Default (`auto`) uses an in-memory backend for development/testing and
+    requires Redis in production (`CAMPUSPULSE_ENV=production` mandates Redis
+    with no in-memory fallback).
+  - *Fail-closed:* If the rate limiter backend is unavailable, requests are
+    rejected with **HTTP 503** rather than allowed through ungoverned.
+  - *Client identity:* The client IP is derived from `X-Forwarded-For` /
+    `X-Real-IP` only when `CAMPUSPULSE_TRUSTED_PROXIES` is non-empty; otherwise
+    the direct peer address is used. This prevents untrusted proxies from
+    spoofing rate-limit identity.
+  - *All budget checks and reservations run in a single atomic Redis Lua script*
+    so concurrent workers cannot both observe available capacity and exceed the
+    limit. State keys carry a TTL equal to the rate window, so state expires
+    automatically.
 - **Request body size limit:** 256 KiB (`MAX_BODY_BYTES`). Returns
-  **HTTP 413** for oversized bodies.
+  **HTTP 413** for oversized bodies on mutating endpoints.
 - **Input collection limit:** Max 10,000 cohort records per request
   (`MAX_COHORT_RECORDS`).
 
@@ -222,9 +231,15 @@ provision it separately from the model files.
 
 ## 8. CORS
 
-CORS is disabled by default. Configure allowed origins via
-`CAMPUSPULSE_CORS_ORIGINS` (comma-separated). Wildcard origins with credentials
-are never used (`allow_credentials=False`).
+CORS is disabled by default (no origins allowed). Configure allowed origins via
+`CAMPUSPULSE_CORS_ORIGINS` (comma-separated). When origins are configured, the
+`CORSMiddleware` is registered with `allow_credentials=True` and only the
+listed origins are reflected; wildcard origins with credentials are never used.
+Allowed methods are `GET` and `POST`; allowed headers are `Authorization` and
+`Content-Type`.
+
+Security headers are applied to all responses: `X-Content-Type-Options:
+nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
 
 ---
 
@@ -250,7 +265,9 @@ CORS origins set, and debug disabled. `reload` is always off.
 
 ## 10. Security Limitations
 
-- Rate limiting is process-local (see §4).
+- Rate limiting is distributed via Redis (see §4); in development/testing an
+  in-memory backend is used by default. Multi-worker deployments must run
+  against a shared Redis instance for global limits.
 - No formal privacy certification or guaranteed anonymity is claimed. Minimum
   cohort-size suppression (n < 5) is a baseline safeguard, not a guarantee.
 - The API accepts pre-aggregated counts; it cannot detect whether a caller

@@ -15,7 +15,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from api.main import _rate_buckets, app
+from api.main import app, rate_limiter
 
 
 # ---------------------------------------------------------------------------
@@ -24,12 +24,12 @@ from api.main import _rate_buckets, app
 @pytest.fixture(autouse=True)
 def _reset_globals():
     """Reset process-local state before each test."""
-    _rate_buckets.clear()
+    rate_limiter.reset()
     from api.main import governance_state
     if hasattr(governance_state, "reset"):
         governance_state.reset()
     yield
-    _rate_buckets.clear()
+    rate_limiter.reset()
     if hasattr(governance_state, "reset"):
         governance_state.reset()
 
