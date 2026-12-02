@@ -21,6 +21,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
+    "cryptography>=42.0.0",
     "numpy>=2.0.0",
     "pandas>=2.0.0",
     "scikit-learn>=1.4.0",
@@ -41,7 +42,4 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
-]
-security = [
-    "cryptography>=42.0.0",
 ]

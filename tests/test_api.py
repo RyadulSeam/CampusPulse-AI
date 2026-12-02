@@ -62,18 +62,21 @@ AUTH = {"Authorization": f"Bearer {TEST_KEY}"}
 
 
 def _valid_cohort(**overrides):
+    size = overrides.get("cohort_size", 10)
+    # If size is different from default 10 and count dicts aren't explicitly provided in overrides, scale them
+    scale = size / 10.0
     base = {
-        "cohort_size": 10,
-        "gender_counts": {"Male": 5, "Female": 5},
-        "academic_level_counts": {"Undergraduate": 10},
-        "country_counts": {"USA": 6, "Canada": 4},
-        "platform_counts": {"Instagram": 10},
-        "purpose_counts": {"Education": 10},
-        "stress_level_counts": {"Low": 2, "Medium": 3, "High": 3, "Very High": 2},
-        "total_usage_hours": 40.0,
-        "total_study_hours": 30.0,
-        "total_sleep_hours": 70.0,
-        "total_physical_activity_hours": 10.0,
+        "cohort_size": size,
+        "gender_counts": {"Male": int(5 * scale), "Female": size - int(5 * scale)},
+        "academic_level_counts": {"Undergraduate": size},
+        "country_counts": {"USA": int(6 * scale), "Canada": size - int(6 * scale)},
+        "platform_counts": {"Instagram": size},
+        "purpose_counts": {"Education": size},
+        "stress_level_counts": {"Low": int(2 * scale), "Medium": int(3 * scale), "High": int(3 * scale), "Very High": size - int(2 * scale) - int(3 * scale) - int(3 * scale)},
+        "total_usage_hours": 4.0 * size,
+        "total_study_hours": 3.0 * size,
+        "total_sleep_hours": 7.0 * size,
+        "total_physical_activity_hours": 1.0 * size,
     }
     base.update(overrides)
     return base
@@ -134,8 +137,166 @@ def test_aggregate_stats_single_cohort(client):
     assert "responsible_ai_note" in body
 
 
+def test_dimension_local_consistency_rejection(client):
+    # Test that an inconsistent dimension (sum doesn't equal cohort_size) is rejected
+    # Both categories >= MIN_COHORT_SIZE so not suppressed
+    invalid = _valid_cohort(cohort_size=10)
+    invalid["gender_counts"] = {"Male": 6, "Female": 4}  # Sum = 10 (valid, for reference)
+    # Now make an invalid one where both >= MIN but sum != cohort_size
+    invalid["gender_counts"] = {"Male": 6, "Female": 5}  # Sum = 11 != 10, both >= 5
+    resp = client.post("/aggregate/stats", json={"records": [invalid]})
+    assert resp.status_code == 422
+
+
+def test_global_average_defect_regression_rejected(client):
+    # Test regression of the old global-average defect where unbalanced dimensions compensated each other
+    # e.g., gender sum = 12, country sum = 8 -> global average = 10, but dimension-local fails.
+    payload_dict = _valid_cohort(cohort_size=10)
+    payload_dict["gender_counts"] = {"Male": 6, "Female": 6}     # Sum = 12
+    payload_dict["country_counts"] = {"USA": 4, "Canada": 4}       # Sum = 8
+    # Other dimensions sum to 10. Total sum = 60 // 6 = 10 (passes old global average),
+    # but gender sum (12) and country sum (8) do not equal cohort_size (10).
+    resp = client.post("/aggregate/stats", json={"records": [payload_dict]})
+    assert resp.status_code == 422
+
+
+
+# ---------------------------------------------------------------------------
+# F2 Validation Integrity Audit — Regression Tests A-F
+# ---------------------------------------------------------------------------
+def test_f2_a_partial_suppression_bypass_rejected(client):
+    """
+    Test A: cohort_size=100, counts {"Male": 50, "Female": 2} → REJECTED.
+    Female=2 < MIN_COHORT_SIZE (5), but sum=52 != 100. The old any(v < 5) bypass
+    would have allowed this. Now validation requires sum == cohort_size for all
+    non-empty dimensions regardless of individual category values.
+    """
+    payload = _valid_cohort(cohort_size=100)
+    payload["gender_counts"] = {"Male": 50, "Female": 2}  # Sum = 52 != 100
+    resp = client.post("/aggregate/stats", json={"records": [payload]}, headers=AUTH)
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    # New handler returns list of error objects; extract the message
+    if isinstance(detail, list):
+        msg = " ".join(str(e.get("msg", "")) for e in detail).lower()
+    else:
+        msg = str(detail).lower()
+    assert "gender" in msg
+    assert "52" in msg or "sum" in msg
+
+
+def test_f2_b_validated_then_suppressed(client):
+    """
+    Test B: cohort_size=100, counts {"A": 1, "B": 2, "C": 97} → ACCEPTED (sum=100),
+    then dimension suppressed in output because min category < 5.
+    """
+    payload = _valid_cohort(cohort_size=100)
+    # Replace country_counts with a dimension where sum=100 but one category < 5
+    payload["country_counts"] = {"A": 1, "B": 2, "C": 97}  # Sum = 100
+    resp = client.post("/aggregate/stats", json={"records": [payload]}, headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    # Single cohort returns distribution fields directly at top level (e.g. body["country"]["suppressed"])
+    country_dist = body["country"]
+    assert country_dist["suppressed"] is True
+    assert country_dist["counts"] is None
+    assert country_dist["percentages"] is None
+
+
+def test_f2_c_accepted_not_suppressed(client):
+    """
+    Test C: cohort_size=100, counts {"A": 50, "B": 50} → ACCEPTED, NOT suppressed.
+    All categories >= MIN_COHORT_SIZE, sum == cohort_size.
+    """
+    payload = _valid_cohort(cohort_size=100)
+    payload["gender_counts"] = {"A": 50, "B": 50}  # Sum = 100, both >= 5
+    resp = client.post("/aggregate/stats", json={"records": [payload]}, headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    gender_dist = body["gender"]
+    assert gender_dist["suppressed"] is False
+    assert gender_dist["counts"] == {"A": 50, "B": 50}
+    assert gender_dist["percentages"] == {"A": 50.0, "B": 50.0}
+
+
+def test_f2_d_empty_and_all_zero_dimensions(client):
+    """
+    Test D: Empty dict {} and all-zero dict {"A": 0, "B": 0} are handled per schema.
+    - Empty dict: dim_total == 0 → validation skipped (valid empty dimension)
+    - All-zero dict: dim_total == 0 → validation skipped (valid all-zero dimension)
+    Both should be suppressed in output.
+    """
+    # Test empty dict
+    payload = _valid_cohort(cohort_size=100)
+    payload["country_counts"] = {}  # Empty dimension
+    resp = client.post("/aggregate/stats", json={"records": [payload]}, headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    country_dist = body["country"]
+    assert country_dist["suppressed"] is True
+    assert country_dist["counts"] is None
+    assert country_dist["percentages"] is None
+
+    # Test all-zero dict
+    payload = _valid_cohort(cohort_size=100)
+    payload["country_counts"] = {"USA": 0, "Canada": 0}  # All-zero dimension
+    resp = client.post("/aggregate/stats", json={"records": [payload]}, headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    country_dist = body["country"]
+    assert country_dist["suppressed"] is True
+    assert country_dist["counts"] is None
+    assert country_dist["percentages"] is None
+
+
+def test_f2_e_complementary_suppression_and_reconstruction_resistance(client):
+    """
+    Test E: Existing complementary suppression and reconstruction-resistance tests remain green.
+    These are already covered by test_complementary_suppression_prevents_reconstruction
+    and test_repeated_overlapping_queries_no_individual_inference.
+    This test re-verifies the complementary suppression logic works with the fixed validator.
+    """
+    payload = _valid_cohort(cohort_size=20)
+    payload["gender_counts"] = {"Male": 3, "Female": 17}  # Sum = 20, Male < 5
+    resp = client.post("/aggregate/stats", json={"records": [payload]}, headers=AUTH)
+    assert resp.status_code == 200
+    body = resp.json()
+    gender_dist = body["gender"]
+    assert gender_dist["suppressed"] is True
+    assert gender_dist["counts"] is None
+    assert gender_dist["percentages"] is None
+
+
+def test_f2_f_global_average_defect_still_rejected(client):
+    """
+    Test F: Original global-average defect still rejected (redundant with existing test,
+    but explicitly documents the regression guard).
+    """
+    payload = _valid_cohort(cohort_size=100)
+    payload["gender_counts"] = {"Male": 60, "Female": 60}   # Sum = 120 != 100
+    payload["country_counts"] = {"USA": 40, "Canada": 40}   # Sum = 80 != 100
+    # Other dimensions sum to 100. Total = 400/6 ≈ 66.67, but dimension-local fails.
+    resp = client.post("/aggregate/stats", json={"records": [payload]}, headers=AUTH)
+    assert resp.status_code == 422
+
+
+
+
 def test_aggregate_stats_multiple_cohorts(client):
-    payload = {"records": [_valid_cohort(), _valid_cohort(cohort_size=20)]}
+    # Second cohort needs scaled counts to match cohort_size=20
+    cohort2 = _valid_cohort(cohort_size=20)
+    cohort2["gender_counts"] = {"Male": 10, "Female": 10}
+    cohort2["academic_level_counts"] = {"Undergraduate": 20}
+    cohort2["country_counts"] = {"USA": 12, "Canada": 8}
+    cohort2["platform_counts"] = {"Instagram": 20}
+    cohort2["purpose_counts"] = {"Education": 20}
+    cohort2["stress_level_counts"] = {"Low": 4, "Medium": 6, "High": 6, "Very High": 4}
+    cohort2["total_usage_hours"] = 80.0
+    cohort2["total_study_hours"] = 60.0
+    cohort2["total_sleep_hours"] = 140.0
+    cohort2["total_physical_activity_hours"] = 20.0
+
+    payload = {"records": [_valid_cohort(), cohort2]}
     resp = client.post("/aggregate/stats", json=payload)
     assert resp.status_code == 200
     body = resp.json()
@@ -337,7 +498,19 @@ def test_no_individual_prediction_fields(client):
 
 
 def test_small_cohort_suppressed(client):
-    cohort = _valid_cohort(cohort_size=3, gender_counts={"Male": 2, "Female": 1})
+    cohort = _valid_cohort(
+        cohort_size=3,
+        gender_counts={"Male": 2, "Female": 1},
+        academic_level_counts={"Undergraduate": 3},
+        country_counts={"USA": 3},
+        platform_counts={"Instagram": 3},
+        purpose_counts={"Education": 3},
+        stress_level_counts={"Low": 1, "Medium": 1, "High": 1, "Very High": 0},
+        total_usage_hours=12.0,
+        total_study_hours=9.0,
+        total_sleep_hours=21.0,
+        total_physical_activity_hours=3.0,
+    )
     resp = client.post("/aggregate/stats", json={"records": [cohort]})
     assert resp.status_code == 200
     body = resp.json()
@@ -571,6 +744,40 @@ def test_body_too_large_returns_413(client):
         headers={"Content-Type": "application/json"},
     )
     assert resp.status_code == 413
+
+
+def test_body_too_large_chunked_encoding_blocked(client):
+    # Attacker omits Content-Length and uses Transfer-Encoding: chunked
+    # to smuggle a body over the limit, bypassing Content-Length-based guards.
+    big = "x" * (300 * 1024)
+    resp = client.post(
+        "/aggregate/stats",
+        content=big.encode(),
+        headers={"Transfer-Encoding": "chunked", "Content-Type": "application/json"},
+    )
+    assert resp.status_code == 413
+
+
+def test_body_too_large_missing_content_length_blocked(client):
+    # Attacker omits Content-Length entirely.
+    big = "x" * (300 * 1024)
+    resp = client.post(
+        "/aggregate/stats",
+        content=big.encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 413
+
+
+def test_body_under_limit_allowed(client):
+    # A body just under the limit is accepted.
+    under = "x" * (255 * 1024)
+    resp = client.post(
+        "/aggregate/stats",
+        content=under.encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code != 413
 
 
 def test_internal_error_sanitized(client, monkeypatch):

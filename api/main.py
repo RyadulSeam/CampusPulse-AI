@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
@@ -27,7 +28,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 # Optional cryptography support for manifest signature verification.
 try:
@@ -765,11 +766,14 @@ except Exception as e:
 def _governance_client_id(request: Request) -> str:
     """Stable client identifier for governance tracking.
 
-    Falls back to the direct peer address (same fail-safe basis as rate
-    limiting). Trusted-proxy headers are NOT used here to avoid proxy-spoofing
-    of governance identity; rate limiting already handles that boundary.
+    Uses the same trusted-proxy-validated client IP as rate limiting
+    (_client_ip) so that governance identity is consistent with rate
+    limiting identity. Trusted-proxy forwarded headers are validated
+    against the peer before use, preventing proxy-spoofing of governance
+    identity; direct requests from untrusted clients fall back to their
+    direct peer address.
     """
-    return request.client.host if request.client else "unknown"
+    return _client_ip(request)
 
 
 def _normalize_query(payload: dict) -> str:
@@ -887,11 +891,44 @@ def _cors_origins() -> list[str]:
     return [o.strip() for o in raw.split(",") if o.strip()]
 
 
-def _trusted_proxies() -> set[str]:
+def _trusted_proxies() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    """Parse trusted proxy CIDR ranges from environment variable.
+
+    Returns a list of ipaddress network objects for efficient IP range checking.
+    Supports both IPv4 and IPv6 CIDR notation (e.g., "10.0.0.0/8", "2001:db8::/32")
+    and individual IPs (e.g., "192.168.1.1" treated as /32).
+    """
     raw = os.environ.get("CAMPUSPULSE_TRUSTED_PROXIES", "").strip()
     if not raw:
-        return set()
-    return {p.strip() for p in raw.split(",") if p.strip()}
+        return []
+    networks = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            # Try to parse as network (CIDR)
+            networks.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            # If not a valid CIDR, try as single IP
+            try:
+                ip = ipaddress.ip_address(part)
+                networks.append(ipaddress.ip_network(f"{ip}/{ip.max_prefixlen}", strict=False))
+            except ValueError:
+                logger.warning("Invalid trusted proxy entry ignored: %s", part)
+    return networks
+
+
+def _is_trusted_proxy(ip_str: str) -> bool:
+    """Check if an IP address matches any trusted proxy network."""
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    for network in _trusted_proxies():
+        if ip in network:
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -931,19 +968,49 @@ def require_auth(
 # Rate limiting (Phase C1 — distributed, fail-closed)
 # ---------------------------------------------------------------------------
 def _client_ip(request: Request) -> str:
-    trusted = _trusted_proxies()
-    if trusted:
-        x_forwarded_for = request.headers.get("x-forwarded-for")
-        x_real_ip = request.headers.get("x-real-ip")
-        if x_forwarded_for:
-            ip = x_forwarded_for.split(",")[0].strip()
-            if ip in trusted:
+    """Extract client IP with trusted proxy validation.
+
+    Only uses X-Forwarded-For / X-Real-IP headers when the DIRECT PEER
+    (request.client.host) is a trusted proxy. This prevents header spoofing
+    from untrusted clients. Parses IPs using ipaddress module for correct
+    CIDR matching and IPv4/IPv6 support.
+    """
+    # Get direct peer IP
+    direct_peer = request.client.host if request.client else None
+    if not direct_peer:
+        return "unknown"
+
+    # Check if direct peer is a trusted proxy
+    if not _is_trusted_proxy(direct_peer):
+        # Not a trusted proxy — use direct peer IP, ignore forwarded headers
+        return direct_peer
+
+    # Direct peer IS a trusted proxy — safe to read forwarded headers
+    x_forwarded_for = request.headers.get("x-forwarded-for")
+    x_real_ip = request.headers.get("x-real-ip")
+
+    # X-Forwarded-For: leftmost is original client, rightmost is last proxy
+    # We trust the chain since the direct peer is a trusted proxy
+    if x_forwarded_for:
+        # Take the leftmost (original client) IP
+        ips = [ip.strip() for ip in x_forwarded_for.split(",")]
+        for ip in ips:
+            try:
+                ipaddress.ip_address(ip)  # Validate it's a valid IP
                 return ip
-        if x_real_ip:
-            ip = x_real_ip.strip()
-            if ip in trusted:
-                return ip
-    return request.client.host if request.client else "unknown"
+            except ValueError:
+                continue  # Skip malformed entries
+
+    if x_real_ip:
+        ip = x_real_ip.strip()
+        try:
+            ipaddress.ip_address(ip)
+            return ip
+        except ValueError:
+            pass
+
+    # Fallback to direct peer if forwarded headers are malformed
+    return direct_peer
 
 
 def _check_rate_limit(request: Request) -> None:
@@ -982,16 +1049,21 @@ def _check_rate_limit(request: Request) -> None:
 async def _body_size_guard(request: Request, call_next):
     # Only limit payload for routes that accept data.
     if request.method in ("POST", "PUT", "PATCH") and request.url.path == "/aggregate/stats":
-        content_length = request.headers.get("content-length")
-        if content_length is not None:
-            try:
-                if int(content_length) > MAX_BODY_BYTES:
-                    return JSONResponse(
-                        status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-                        content={"detail": "Request body too large."},
-                    )
-            except ValueError:
-                pass
+        # Read the request stream directly to enforce the body size limit
+        # independent of the Content-Length header. This closes the bypass
+        # where an attacker omits Content-Length or uses chunked transfer
+        # encoding to smuggle a body larger than the allowed limit.
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > MAX_BODY_BYTES:
+                return JSONResponse(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    content={"detail": "Request body too large."},
+                )
+        # Cache the body so downstream handlers (e.g. request.json()) can read it
+        # without consuming the stream again.
+        request._body = body
     return await call_next(request)
 
 
@@ -1032,6 +1104,44 @@ class AggregateFeatures(BaseModel):
             if val < 0:
                 raise ValueError("counts must be non-negative")
         return v
+
+    @model_validator(mode="after")
+    def _validate_cohort_consistency(self) -> "AggregateFeatures":
+        """Validate that cohort_size matches the sum of all count fields.
+
+        This prevents contradictory payloads where the declared cohort_size
+        doesn't match the actual counts, which could lead to privacy violations
+        or incorrect aggregation.
+        """
+        count_fields = [
+            self.gender_counts,
+            self.academic_level_counts,
+            self.country_counts,
+            self.platform_counts,
+            self.purpose_counts,
+            self.stress_level_counts,
+        ]
+        # Sum all counts across all dimensions
+                # Validate dimension-local consistency independently for each dimension
+        for dim_name, counts in zip(
+            ["gender", "academic_level", "country", "platform", "purpose", "stress_level"],
+            [self.gender_counts, self.academic_level_counts, self.country_counts, self.platform_counts, self.purpose_counts, self.stress_level_counts]
+        ):
+            # Calculate total for this dimension
+            dim_total = sum(counts.values())
+            # Only skip validation for truly empty/all-zero dimensions (dim_total == 0).
+            # Since all counts are non-negative (validated by _validate_counts), dim_total == 0
+            # means every category count is 0. Partially-suppressed dimensions (some counts
+            # below MIN_COHORT_SIZE) MUST still satisfy sum == cohort_size for input integrity.
+            # Privacy suppression happens in _distribution() AFTER validation passes.
+            if dim_total == 0:
+                continue  # Valid empty/all-zero dimension
+            # For all non-empty dimensions, sum must equal cohort_size
+            if dim_total != self.cohort_size:
+                raise ValueError(
+                    f"Dimension '{dim_name}' sum ({dim_total}) does not match cohort_size ({self.cohort_size})"
+                )
+        return self
 
 
 class AggregateRequest(BaseModel):
@@ -1077,9 +1187,15 @@ async def _security_headers(request: Request, call_next):
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error_handler(request: Request, exc: RequestValidationError):
+    # Filter out non-JSON-serializable fields (like 'ctx' containing exception objects)
+    # and remove 'input' which may contain float('inf'), float('nan'), etc.
+    errors = []
+    for e in exc.errors():
+        safe_error = {k: v for k, v in e.items() if k not in ("ctx", "input")}
+        errors.append(safe_error)
     return JSONResponse(
         status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-        content={"detail": "Invalid request payload."},
+        content={"detail": errors},
     )
 
 
@@ -1213,11 +1329,13 @@ async def model_info():
 
 
 def _distribution(counts: dict[str, int], force_suppress: bool = False) -> dict:
-    suppressed = force_suppress or any(v < MIN_COHORT_SIZE for v in counts.values())
+    # Suppress empty dicts and all-zero dicts (dim_total == 0) or any category below MIN_COHORT_SIZE
+    dim_total = sum(counts.values())
+    suppressed = force_suppress or dim_total == 0 or any(v < MIN_COHORT_SIZE for v in counts.values())
     if suppressed:
         return {"counts": None, "percentages": None, "suppressed": True}
 
-    total = sum(counts.values())
+    total = dim_total
     percentages = {k: round((v / total) * 100.0, 2) for k, v in counts.items()} if total > 0 else {}
     return {"counts": counts, "percentages": percentages, "suppressed": False}
 
