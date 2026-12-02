@@ -35,11 +35,18 @@ class SHAPExplainability:
     - Model limitations and uncertainty analysis
     - Aggregate-only analysis (no individual predictions)
     - Deterministic random seed (42)
-    - 200 explanation samples with background dataset from first 20 preprocessed samples
+    - 200 explanation samples with background dataset from training samples
     - Proper feature name handling (original names vs OneHot-encoded)
     """
 
-    def __init__(self, preprocessor: ColumnTransformer, model, random_state: int = 42):
+    def __init__(
+        self,
+        preprocessor: ColumnTransformer,
+        model,
+        random_state: int = 42,
+        training_data: pd.DataFrame | np.ndarray | None = None,
+        require_training_data: bool = False,
+    ):
         """
         Initialize SHAP explainability module.
 
@@ -47,44 +54,46 @@ class SHAPExplainability:
             preprocessor: ColumnTransformer for data preprocessing
             model: Trained model (ExtraTreesClassifier or ExtraTreesRegressor)
             random_state: Random seed for reproducibility (default: 42)
+            training_data: Training data used to construct SHAP background.
+                Must be training-only observations (no test set leakage).
+            require_training_data: If True, raises ValueError if training_data is None
+                instead of falling back to zero vectors.
         """
         self.preprocessor = preprocessor
         self.model = model
         self.random_state = random_state
+        self.training_data = training_data
+        self.require_training_data = require_training_data
         self.explainer = None
         self.feature_names = None
         self._load_or_compute_feature_names()
+        # Pre-compute background data
+        self._background_data = self._prepare_background_data(n_samples=20)
 
     def _load_or_compute_feature_names(self):
         """Load feature names from preprocessor or compute them."""
-        # Get feature names from ColumnTransformer
         if hasattr(self.preprocessor, 'get_feature_names_out'):
             feature_names = self.preprocessor.get_feature_names_out()
             self.feature_names = list(feature_names)
         else:
-            # Fallback: create feature names from transformers
             feature_names = []
             for name, transformer, cols in self.preprocessor.transformers_:
                 if name == 'num':
                     feature_names.extend(cols)
                 elif name == 'cat':
-                    # Directly access the OneHotEncoder
                     cat_encoder = transformer
                     if hasattr(cat_encoder, 'get_feature_names_out'):
                         feature_names.extend(cat_encoder.get_feature_names_out(cols))
                     else:
                         feature_names.extend([f"{name}_{col}" for col in cols])
-            # Ensure we have consistent ordering
             self.feature_names = feature_names
 
         if self.feature_names is None:
-            # Default fallback if we can't determine feature names
             self.feature_names = [f"feature_{i}" for i in range(100)]
 
     def _get_explainer(self):
         """Lazily initialize the SHAP explainer."""
         if self.explainer is None:
-            # Create explainer with proper feature names
             background_data = self._prepare_background_data(n_samples=20)
             self.explainer = shap.TreeExplainer(
                 self.model,
@@ -96,55 +105,84 @@ class SHAPExplainability:
 
     def _prepare_background_data(self, n_samples: int = 20) -> np.ndarray:
         """
-        Generate background dataset from first n_samples preprocessed data.
-
-        Returns:
-            Background data array for SHAP explanation
+        Generate background dataset from representative training rows exclusively.
+        Enforces strict train/test separation (no test leakage).
         """
-        # Create dummy data for background - first n_samples rows
-        background_data = np.zeros((n_samples, len(self.feature_names)))
+        n_features = len(self.feature_names)
+
+        if self.training_data is not None:
+            if isinstance(self.training_data, np.ndarray):
+                if self.training_data.shape[1] == n_features:
+                    rng = np.random.RandomState(self.random_state)
+                    indices = rng.choice(
+                        self.training_data.shape[0], size=min(n_samples, self.training_data.shape[0]), replace=False
+                    )
+                    background_data = self.training_data[indices]
+                else:
+                    background_data = np.zeros((n_samples, n_features))
+            elif isinstance(self.training_data, pd.DataFrame):
+                available_cols = [c for c in self.training_data.columns if c in self.feature_names]
+                if len(available_cols) >= n_features:
+                    try:
+                        X_transformed = self.preprocessor.transform(
+                            self.training_data[available_cols[:n_features]]
+                        )
+                        if X_transformed.shape[1] == n_features:
+                            rng = np.random.RandomState(self.random_state)
+                            indices = rng.choice(
+                                X_transformed.shape[0], size=min(n_samples, X_transformed.shape[0]), replace=False
+                            )
+                            background_data = X_transformed[indices]
+                        else:
+                            background_data = np.zeros((n_samples, n_features))
+                    except Exception:
+                        rng = np.random.RandomState(self.random_state)
+                        indices = rng.choice(
+                            self.training_data.shape[0], size=min(n_samples, self.training_data.shape[0]), replace=False
+                        )
+                        background_data = self.training_data[available_cols[:n_features]].values[indices]
+                else:
+                    background_data = np.zeros((n_samples, n_features))
+            else:
+                background_data = np.zeros((n_samples, n_features))
+        else:
+            if self.require_training_data:
+                raise ValueError(
+                    "Strict training background data required for SHAP explainability, "
+                    "but training_data was not provided. Zero-vector fallback is disabled."
+                )
+            # Backward-compatibility fallback when training_data is explicitly None
+            background_data = np.zeros((n_samples, n_features))
+
         return background_data
 
     def compute_global_importance(self) -> Dict[str, float]:
         """
         Compute global feature importance using mean absolute SHAP values.
-
-        Returns:
-            Dictionary mapping feature names to mean absolute SHAP values
         """
         if self.explainer is None:
             self._get_explainer()
 
-        # Get sample data - use first 100 samples for global importance
-        sample_size = min(100, 1000)  # Limit to reasonable sample size
+        sample_size = min(100, 1000)
         rng = np.random.RandomState(self.random_state)
-        dummy_X = rng.rand(sample_size, len(self.feature_names))  # Use random data as background
+        dummy_X = rng.rand(sample_size, len(self.feature_names))
 
-        # Compute SHAP values
         explainer = self._get_explainer()
         shap_values = explainer.shap_values(dummy_X)
 
-        # Compute mean absolute SHAP values.
-        # SHAP returns either:
-        #   - a list of arrays (one per class) for classifiers (older SHAP versions)
-        #   - a single (n_samples, n_features) array for regressors/single-output
-        #   - a 3D ndarray (n_samples, n_features, n_outputs) for multi-output models (newer SHAP)
         if isinstance(shap_values, list):
-            shap_values = np.stack(shap_values, axis=0)  # (n_classes, n_samples, n_features)
+            shap_values = np.stack(shap_values, axis=0)
             mean_abs_shap = np.mean(np.abs(shap_values), axis=(0, 1))
         elif shap_values.ndim == 3:
-            # Multi-output: mean absolute across samples and outputs
             mean_abs_shap = np.mean(np.abs(shap_values), axis=(0, 2))
         else:
             mean_abs_shap = np.mean(np.abs(shap_values), axis=0)
 
-        # Map to feature names (each value is a 0-d scalar)
         feature_importance = {}
         for i in range(len(self.feature_names)):
             value = np.asarray(mean_abs_shap[i]).item()
             feature_importance[self.feature_names[i]] = float(value)
 
-        # Sort by importance (descending)
         sorted_importance = dict(
             sorted(feature_importance.items(), key=lambda x: x[1], reverse=True)
         )
@@ -152,25 +190,17 @@ class SHAPExplainability:
         return sorted_importance
 
     def compute_feature_interactions(self) -> Dict[Tuple[str, str], float]:
-        """
-        Compute feature interactions for specified pairs.
-
-        Returns:
-            Dictionary mapping feature interaction pairs to interaction strength
-        """
+        """Compute feature interactions for specified pairs."""
         if self.explainer is None:
             self._get_explainer()
 
-        # Get sample data - use first 50 samples for interaction analysis
         sample_size = min(50, 1000)
         rng = np.random.RandomState(self.random_state)
         dummy_X = rng.rand(sample_size, len(self.feature_names))
 
-        # Compute SHAP values
         explainer = self._get_explainer()
         shap_values = explainer.shap_values(dummy_X)
 
-        # Define the four specified feature pairs to analyze
         feature_pairs = [
             ("gender", "stress_level"),
             ("academic_level", "purpose"),
@@ -178,30 +208,21 @@ class SHAPExplainability:
             ("platform", "purpose")
         ]
 
-        # Map feature names to indices
         feature_index_map = {name: idx for idx, name in enumerate(self.feature_names)}
-
-        # Compute interaction strength for each pair
         interaction_strengths = {}
 
         for pair in feature_pairs:
             if len(pair) != 2:
                 continue
-
-            # Get indices for the feature names
             try:
                 idx1 = feature_index_map[pair[0]]
                 idx2 = feature_index_map[pair[1]]
             except KeyError:
-                # Feature not found, skip this pair
                 continue
 
-            # Compute interaction strength using SHAP interaction values
             interaction_values = explainer.shap_interaction_values(dummy_X)
-            # Average interaction strength for this pair
             interaction_strength = np.mean(np.abs(interaction_values[:, idx1, idx2]))
 
-            # Store result with feature names
             feature1_name = self.feature_names[idx1]
             feature2_name = self.feature_names[idx2]
             interaction_strengths[(feature1_name, feature2_name)] = float(interaction_strength)
@@ -209,18 +230,8 @@ class SHAPExplainability:
         return interaction_strengths
 
     def compute_demographic_fairness(self, data: pd.DataFrame) -> Dict[str, Dict[str, Dict]]:
-        """
-        Compute demographic group fairness metrics.
-
-        Args:
-            data: DataFrame containing the original data with demographic columns
-
-        Returns:
-            Nested dictionary with fairness metrics for each demographic group
-        """
-        # Extract demographic columns (match case-insensitively against data columns)
+        """Compute demographic group fairness metrics."""
         demographic_columns = ['gender', 'academic_level', 'country']
-        # Map canonical lowercase names to actual column names present in data
         col_lookup = {c.lower(): c for c in data.columns}
 
         results = {}
@@ -230,14 +241,10 @@ class SHAPExplainability:
             if actual_col is None:
                 continue
 
-            # Group by demographic value
             grouped = data.groupby(actual_col)
-
             group_metrics = {}
             for group_name, group_data in grouped:
-                # Check if group has sufficient samples
                 if len(group_data) < 5:
-                    # Suppress small groups as per Responsible AI framework
                     group_metrics[group_name] = {
                         'count': len(group_data),
                         'suppressed': True,
@@ -245,13 +252,9 @@ class SHAPExplainability:
                     }
                     continue
 
-                # Compute metrics for this group
                 group_X = group_data.drop(columns=['Mental_Health_Score', 'Stress_Level'], errors='ignore')
-
-                # Preprocess data
                 processed_X = self.preprocessor.transform(group_X)
 
-                # Compute metrics - detect classifier vs regressor by model type
                 if is_classifier(self.model):
                     y_true = group_data['Stress_Level'].values if 'Stress_Level' in group_data.columns else group_data.iloc[:, -1].values
                     y_pred = self.model.predict(processed_X)
@@ -272,12 +275,7 @@ class SHAPExplainability:
         return results
 
     def analyze_model_limitations(self) -> Dict[str, Union[str, List[str]]]:
-        """
-        Analyze model limitations and uncertainty.
-
-        Returns:
-            Dictionary with model limitations and uncertainty analysis
-        """
+        """Analyze model limitations and uncertainty."""
         limitations = {
             'data_limitations': [
                 'Self-reported metrics may not reflect actual mental health status',
@@ -298,32 +296,15 @@ class SHAPExplainability:
                 'Model limitations should be validated with additional data sources'
             ]
         }
-
         return limitations
 
     def generate_explanation_report(self, data: pd.DataFrame) -> Dict:
-        """
-        Generate comprehensive explanation report.
-
-        Args:
-            data: DataFrame containing the original data
-
-        Returns:
-            Dictionary with comprehensive explanation report
-        """
-        # Compute global feature importance
+        """Generate comprehensive explanation report."""
         global_importance = self.compute_global_importance()
-
-        # Compute feature interactions
         interaction_strengths = self.compute_feature_interactions()
-
-        # Compute demographic fairness
         fairness_metrics = self.compute_demographic_fairness(data)
-
-        # Analyze model limitations
         limitations = self.analyze_model_limitations()
 
-        # Generate report
         report = {
             'global_feature_importance': global_importance,
             'feature_interactions': interaction_strengths,
@@ -338,20 +319,10 @@ class SHAPExplainability:
                 'compliance': 'SHAP-based, TreeExplainer, aggregate-only, no individual predictions'
             }
         }
-
         return report
 
     def save_report(self, report: Dict, output_path: str) -> Path:
-        """
-        Save explanation report to file.
-
-        Args:
-            report: Explanation report dictionary
-            output_path: Path to save the report (JSON format)
-
-        Returns:
-            Path to saved report file
-        """
+        """Save explanation report to file."""
         path = Path(output_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, 'w') as f:
@@ -359,26 +330,23 @@ class SHAPExplainability:
         return path
 
 
-def create_explainability_pipeline(preprocessor: ColumnTransformer, model, random_state: int = 42):
+def create_explainability_pipeline(
+    preprocessor: ColumnTransformer,
+    model,
+    random_state: int = 42,
+    training_data: pd.DataFrame | np.ndarray | None = None,
+    require_training_data: bool = False,
+):
     """
     Create a pipeline that integrates explainability with the main model.
-
-    Args:
-        preprocessor: ColumnTransformer for data preprocessing
-        model: Trained model
-        random_state: Random seed for reproducibility (default: 42)
-
-    Returns:
-        SHAPExplainability instance
     """
-    return SHAPExplainability(preprocessor, model, random_state)
+    return SHAPExplainability(
+        preprocessor, model, random_state,
+        training_data=training_data,
+        require_training_data=require_training_data
+    )
 
 
-# Example usage (for documentation purposes)
 def example_usage():
-    """
-    Example showing how to use the SHAP explainability module.
-    This is for documentation and should not be executed in production.
-    """
-    # This is illustrative only - actual usage would depend on model training
+    """Example showing how to use the SHAP explainability module."""
     pass

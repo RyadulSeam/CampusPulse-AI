@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "regression": {
+    "sha256": "35f047b9e1f131409f365de0447ef4a169732da34e9cae6fe8a343c8c3ca7e56"
+  },
+  "classification": {
+    "sha256": "4915117e46b074465af135a64ff61eabcdb855c747bf6bef12d5b8e2850c1366"
+  }
+}
