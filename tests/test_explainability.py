@@ -21,6 +21,15 @@ from campuspulse.ml.metrics import get_regression_metrics, get_classification_me
 PROJECT_ROOT = pathlib.Path(__file__).resolve().parents[1]
 DATA_PATH = PROJECT_ROOT / "data" / "raw" / "Student Social Media And Mental Health Impact.csv"
 
+def _categorical_columns(frame: pd.DataFrame) -> list[str]:
+    """Select object/string columns across supported pandas versions."""
+    return [
+        column
+        for column in frame.columns
+        if pd.api.types.is_string_dtype(frame[column].dtype)
+    ]
+
+
 
 @pytest.fixture
 def sample_data():
@@ -41,7 +50,7 @@ def fitted_pipeline(sample_data, feature_cols):
     y = sample_data['Mental_Health_Score']
 
     numeric_features = X.select_dtypes(include=['int64', 'float64']).columns.tolist()
-    categorical_features = X.select_dtypes(include=['object']).columns.tolist()
+    categorical_features = _categorical_columns(X)
 
     preprocessor = get_preprocessor(numeric_features, categorical_features)
     model = get_optimized_regressor()
@@ -53,12 +62,18 @@ def fitted_pipeline(sample_data, feature_cols):
 
 @pytest.fixture
 def fitted_classifier_pipeline(sample_data, feature_cols):
-    """Create a fitted classifier pipeline for testing."""
+    """Create a fitted classifier pipeline for testing.
+
+    Binarizes the target (Stress_Level >= 2 => class 1 High/Very High,
+    class 0 Low/Medium) to match classifier training and prevent target
+    leakage / label-type mismatch in fairness metrics.
+    """
     X = sample_data[feature_cols]
-    y = sample_data['Stress_Level']
+    stress_mapping = {'Low': 0, 'Medium': 1, 'High': 2, 'Very High': 3}
+    y = (sample_data['Stress_Level'].map(stress_mapping) >= 2).astype(int)
 
     numeric_features = X.select_dtypes(include=['int64', 'float64']).columns.tolist()
-    categorical_features = X.select_dtypes(include=['object']).columns.tolist()
+    categorical_features = _categorical_columns(X)
 
     preprocessor = get_preprocessor(numeric_features, categorical_features)
     model = get_optimized_classifier()
@@ -535,5 +550,42 @@ class TestSHAPConfiguration:
         imp2 = exp2.compute_global_importance()
         for k in imp1:
             assert imp1[k] == pytest.approx(imp2[k], rel=1e-6)
+
+    def test_raw_dataframe_background_matches_transformed_dimensions(self, fitted_pipeline, sample_data):
+        """Raw DataFrame training_data must transform cleanly into non-zero background matrix."""
+        _, preprocessor, model, _, _ = fitted_pipeline
+        feature_cols = [c for c in sample_data.columns if c != 'Mental_Health_Score']
+        explainer = SHAPExplainability(preprocessor, model, training_data=sample_data[feature_cols])
+        bg = explainer._prepare_background_data(n_samples=20)
+        assert bg.shape == (20, len(explainer.feature_names))
+        assert np.any(bg != 0.0)
+
+    def test_require_training_data_raises_when_missing(self, fitted_pipeline):
+        """require_training_data=True must fail closed instead of falling back to zero vectors."""
+        _, preprocessor, model, _, _ = fitted_pipeline
+        with pytest.raises(ValueError):
+            SHAPExplainability(preprocessor, model, training_data=None, require_training_data=True)
+
+    def test_interventional_interactions_explicitly_disabled(self, fitted_pipeline, sample_data, monkeypatch):
+        """Interventional TreeExplainer must skip shap_interaction_values and disclose limitation."""
+        _, preprocessor, model, _, _ = fitted_pipeline
+        feature_cols = [c for c in sample_data.columns if c != 'Mental_Health_Score']
+        explainer = SHAPExplainability(preprocessor, model, training_data=sample_data[feature_cols])
+        inner = explainer._get_explainer()
+
+        def fail_if_called(*args, **kwargs):
+            raise AssertionError("shap_interaction_values should not be invoked for interventional mode")
+
+        monkeypatch.setattr(inner, "shap_interaction_values", fail_if_called)
+        interactions = explainer.compute_feature_interactions()
+        assert interactions == {}
+
+        report = explainer.generate_explanation_report(sample_data)
+        assert report["feature_interactions"] == {}
+        assert report["explanation_methodology"]["feature_interactions_supported"] is False
+        assert any(
+            "disabled" in item.lower()
+            for item in report["model_limitations"]["uncertainty_analysis"]
+        )
 
 

@@ -1,12 +1,12 @@
 # CAMPUSPULSE AI — DATA DICTIONARY
 
-**Version:** 1.0  
-**Date:** 2026-12-01  
-**Project Root:** `F:\CampusPulse-AI`  
+**Version:** 1.1
+**Date:** 2026-12-03
+**Project Root:** `CampusPulse-AI` (repository root)
 
 ## 1. Dataset Overview
 
-- **Source:** Collected by project owner Ryadul Islam Seam
+- **Origin & Provenance:** See `docs/DATA_PROVENANCE_AND_GOVERNANCE.md` (tracked in repository per owner decision; exact upstream provenance/collection metadata is not independently documented in-repo).
 - **Format:** CSV (comma-separated values), ASCII text
 - **Size:** 398,996 bytes
 - **Records:** 5,000 student records (1 header row + 5,000 data rows)
@@ -28,7 +28,7 @@
 | 10 | Physical_Activity_Hours | Float | 0.6–2.4 (from samples) | Daily physical activity hours |
 | 11 | Sleep_Hours_Per_Night | Float | 5.0–8.6 (from samples) | Average nightly sleep hours |
 | 12 | Stress_Level | Ordinal Categorical | Low, Medium, High, Very High | Self-reported stress level |
-| 13 | Mental_Health_Score | Float | 3.8–8.6 (from samples) | Continuous mental health score |
+| 13 | Mental_Health_Score | Float | 3.6–9.4 (full 5,000-row observed range, `1–10` scale) | Continuous mental health score |
 
 ## 3. Value Domain Details
 
@@ -99,9 +99,9 @@
 
 ### 3.13 Mental_Health_Score
 - **Type:** Float (continuous)
-- **Expected Range:** 3.8–8.6 based on sample data
-- **Unit:** Normalized mental health score (higher = better mental health, or vice versa — directionality to be determined during EDA)
-- **Note:** Primary target variable for regression and classification tasks
+- **Observed Range:** `3.6–9.4` across all 5,000 records (`mean = 6.2310`, `std = 1.2787`) on a raw **`1–10` scale** (not `0–100`)
+- **Unit:** Self-reported mental health score
+- **Note:** Primary regression target variable (`Mental_Health_Score`); `Stress_Level` is excluded from classification inputs to prevent target leakage.
 
 ## 4. Data Quality Notes (Phase 0A Assessment)
 
@@ -118,8 +118,8 @@
 ## 5. Variable Relationships
 
 ### 5.1 Target Variables
-- **Regression target:** Mental_Health_Score (continuous, 3.8–8.6)
-- **Classification target:** Stress_Level (ordinal: Low < Medium < High < Very High)
+- **Regression target:** `Mental_Health_Score` (continuous, observed `3.6–9.4` on raw `1–10` scale)
+- **Classification target:** Binary High Stress Risk (`Stress_Level` ordinal `Low=0, Medium=1, High=2, Very High=3`; target `>= 2 -> 1`, else `0`)
 
 ### 5.2 Feature Groups
 - **Demographics:** Age, Gender, Country, Academic_Level
@@ -142,12 +142,10 @@
 - **No exogenous variables** — No data on socioeconomic status, family environment, academic performance beyond study hours
 - **Single time point** — No longitudinal data; snapshot of current habits and self-reported metrics
 
-## 7. Redistribution & Governance
-⚠️ **PROJECT GOVERNANCE & DATA OWNERSHIP:**
-- Dataset collected by project owner Ryadul Islam Seam
-- Aggregated insights and analysis reports may be shared with appropriate attribution
-- Individual student records must never be exposed in any output or publication
-- Privacy considerations apply; all outputs must be aggregate-level only
+## 7. Governance & Privacy
+- See `docs/DATA_PROVENANCE_AND_GOVERNANCE.md` for dataset tracking and provenance limitations.
+- Aggregated insights and analysis reports must remain non-clinical and descriptive.
+- Individual student records must never be exposed in API or dashboard outputs (`MIN_COHORT_SIZE = 5`).
 
 ## 8. Version History
 

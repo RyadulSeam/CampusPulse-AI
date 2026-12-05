@@ -19,7 +19,7 @@ Key findings:
 - Mental_Health_Score is a continuous numeric target (regression), Stress_Level is an ordered categorical (classification)
 - No missing data was immediately visible in spot checks
 - Dataset supports both regression (Mental_Health_Score) and classification (Stress_Level) tasks
-- No apparent data leakage risks in the current feature set
+- No apparent data leakage risks in the current feature set (NOTE: Stage 8 remediation identified and fixed target leakage where Stress_Level was used both as classifier feature and target source; see STAGE_8_CLASSIFICATION_LEAKAGE_REMEDIATION_REPORT.md)
 - Production ML stack would need to be fully installed
 
 **Verdict:** PASS WITH CONDITIONS — Dataset is viable for ML exploration but requires full production technology stack installation.

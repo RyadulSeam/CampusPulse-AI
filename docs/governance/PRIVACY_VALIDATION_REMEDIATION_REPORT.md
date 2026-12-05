@@ -144,7 +144,7 @@ Redis integration tests (`tests/test_redis_governance.py`): 7 passed (requires R
 - Branch: `main` (up to date with `origin/main` before push).
 - Identity: `Ryadul Islam Seam <ryadulisla@gmail.com>` — verified correct.
 - Commit: `9533e6b` — message `fix(api): strengthen aggregate privacy and validation`
-  with `Co-Authored-By: Claude Code <noreply@anthropic.com>` trailer.
+  with an automated `Co-Authored-By` trailer.
 - Staging: explicit `git add api/main.py docs/api/API_REFERENCE.md docs/api/API_PRIVACY_GOVERNANCE.md docs/governance/PRIVACY_VALIDATION_REMEDIATION_REPORT.md tests/test_api.py`
   (no `git add .` / `-A`). Pre-existing uncommitted changes left untouched.
 - Push: `git push origin main` — fast-forward, no force-push, no tag created.

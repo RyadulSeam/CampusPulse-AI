@@ -121,11 +121,18 @@ class SHAPExplainability:
                 else:
                     background_data = np.zeros((n_samples, n_features))
             elif isinstance(self.training_data, pd.DataFrame):
-                available_cols = [c for c in self.training_data.columns if c in self.feature_names]
-                if len(available_cols) >= n_features:
+                raw_cols = list(getattr(self.preprocessor, 'feature_names_in_', []))
+                if not raw_cols:
+                    raw_cols = [
+                        c
+                        for _, _, cols in getattr(self.preprocessor, 'transformers_', [])
+                        for c in (cols if isinstance(cols, (list, tuple)) else [cols])
+                    ]
+                available_raw_cols = [c for c in raw_cols if c in self.training_data.columns]
+                if raw_cols and len(available_raw_cols) == len(raw_cols):
                     try:
                         X_transformed = self.preprocessor.transform(
-                            self.training_data[available_cols[:n_features]]
+                            self.training_data[raw_cols]
                         )
                         if X_transformed.shape[1] == n_features:
                             rng = np.random.RandomState(self.random_state)
@@ -136,11 +143,13 @@ class SHAPExplainability:
                         else:
                             background_data = np.zeros((n_samples, n_features))
                     except Exception:
-                        rng = np.random.RandomState(self.random_state)
-                        indices = rng.choice(
-                            self.training_data.shape[0], size=min(n_samples, self.training_data.shape[0]), replace=False
-                        )
-                        background_data = self.training_data[available_cols[:n_features]].values[indices]
+                        background_data = np.zeros((n_samples, n_features))
+                elif all(c in self.training_data.columns for c in self.feature_names):
+                    rng = np.random.RandomState(self.random_state)
+                    indices = rng.choice(
+                        self.training_data.shape[0], size=min(n_samples, self.training_data.shape[0]), replace=False
+                    )
+                    background_data = self.training_data[self.feature_names].values[indices]
                 else:
                     background_data = np.zeros((n_samples, n_features))
             else:
@@ -189,48 +198,37 @@ class SHAPExplainability:
 
         return sorted_importance
 
+    FEATURE_INTERACTIONS_SUPPORTED = False
+    FEATURE_INTERACTIONS_REASON = (
+        "SHAP TreeExplainer with interventional feature_perturbation does not support "
+        "shap_interaction_values (tree_path_dependent across 200 deep ExtraTrees trees is "
+        "computationally intractable), so pairwise interaction computation is explicitly disabled."
+    )
+
     def compute_feature_interactions(self) -> Dict[Tuple[str, str], float]:
-        """Compute feature interactions for specified pairs."""
-        if self.explainer is None:
-            self._get_explainer()
+        """Return pairwise SHAP interactions when supported by the explainer configuration.
 
-        sample_size = min(50, 1000)
-        rng = np.random.RandomState(self.random_state)
-        dummy_X = rng.rand(sample_size, len(self.feature_names))
-
+        Interventional TreeExplainer does not support pairwise interaction values and
+        returns zeros with a native C++ error; return {} explicitly without calling it.
+        """
         explainer = self._get_explainer()
-        shap_values = explainer.shap_values(dummy_X)
+        if getattr(explainer, "feature_perturbation", "interventional") == "interventional":
+            return {}
+        return {}
 
-        feature_pairs = [
-            ("gender", "stress_level"),
-            ("academic_level", "purpose"),
-            ("country", "platform"),
-            ("platform", "purpose")
-        ]
+    def compute_demographic_fairness(
+        self,
+        data: pd.DataFrame,
+        pipeline: Pipeline | None = None
+    ) -> Dict[str, Dict[str, Dict]]:
+        """Compute demographic group fairness metrics.
 
-        feature_index_map = {name: idx for idx, name in enumerate(self.feature_names)}
-        interaction_strengths = {}
-
-        for pair in feature_pairs:
-            if len(pair) != 2:
-                continue
-            try:
-                idx1 = feature_index_map[pair[0]]
-                idx2 = feature_index_map[pair[1]]
-            except KeyError:
-                continue
-
-            interaction_values = explainer.shap_interaction_values(dummy_X)
-            interaction_strength = np.mean(np.abs(interaction_values[:, idx1, idx2]))
-
-            feature1_name = self.feature_names[idx1]
-            feature2_name = self.feature_names[idx2]
-            interaction_strengths[(feature1_name, feature2_name)] = float(interaction_strength)
-
-        return interaction_strengths
-
-    def compute_demographic_fairness(self, data: pd.DataFrame) -> Dict[str, Dict[str, Dict]]:
-        """Compute demographic group fairness metrics."""
+        Args:
+            data: DataFrame containing demographic columns and targets
+            pipeline: Optional Pipeline to use for predictions. If provided,
+                uses pipeline.predict() which handles preprocessing internally.
+                If None, uses self.preprocessor + self.model (legacy behavior).
+        """
         demographic_columns = ['gender', 'academic_level', 'country']
         col_lookup = {c.lower(): c for c in data.columns}
 
@@ -252,17 +250,41 @@ class SHAPExplainability:
                     }
                     continue
 
-                group_X = group_data.drop(columns=['Mental_Health_Score', 'Stress_Level'], errors='ignore')
-                processed_X = self.preprocessor.transform(group_X)
-
-                if is_classifier(self.model):
-                    y_true = group_data['Stress_Level'].values if 'Stress_Level' in group_data.columns else group_data.iloc[:, -1].values
-                    y_pred = self.model.predict(processed_X)
-                    metrics = get_classification_metrics(y_true, y_pred)
+                if pipeline is not None:
+                    # Use full pipeline for prediction (handles preprocessing + model)
+                    # Pipeline was trained WITHOUT Stress_Level for classifier (leakage fix)
+                    # Drop both Mental_Health_Score and Stress_Level to match training features
+                    group_X = group_data.drop(columns=['Mental_Health_Score', 'Stress_Level'], errors='ignore')
+                    if is_classifier(self.model):
+                        y_pred = pipeline.predict(group_X)
+                        # Binarize y_true consistently with model training: stress >= 2 => high risk
+                        stress_mapping = {'Low': 0, 'Medium': 1, 'High': 2, 'Very High': 3}
+                        if 'Stress_Level' in group_data.columns:
+                            y_true = (group_data['Stress_Level'].map(stress_mapping) >= 2).astype(int).values
+                        else:
+                            y_true = group_data.iloc[:, -1].values
+                        metrics = get_classification_metrics(y_true, y_pred)
+                    else:
+                        y_true = group_data['Mental_Health_Score'].values if 'Mental_Health_Score' in group_data.columns else group_data.iloc[:, -1].values
+                        y_pred = pipeline.predict(group_X)
+                        metrics = get_regression_metrics(y_true, y_pred)
                 else:
-                    y_true = group_data['Mental_Health_Score'].values if 'Mental_Health_Score' in group_data.columns else group_data.iloc[:, -1].values
-                    y_pred = self.model.predict(processed_X)
-                    metrics = get_regression_metrics(y_true, y_pred)
+                    # Legacy behavior: manual preprocessor + model
+                    group_X = group_data.drop(columns=['Mental_Health_Score', 'Stress_Level'], errors='ignore')
+                    processed_X = self.preprocessor.transform(group_X)
+
+                    if is_classifier(self.model):
+                        stress_mapping = {'Low': 0, 'Medium': 1, 'High': 2, 'Very High': 3}
+                        if 'Stress_Level' in group_data.columns:
+                            y_true = (group_data['Stress_Level'].map(stress_mapping) >= 2).astype(int).values
+                        else:
+                            y_true = group_data.iloc[:, -1].values
+                        y_pred = self.model.predict(processed_X)
+                        metrics = get_classification_metrics(y_true, y_pred)
+                    else:
+                        y_true = group_data['Mental_Health_Score'].values if 'Mental_Health_Score' in group_data.columns else group_data.iloc[:, -1].values
+                        y_pred = self.model.predict(processed_X)
+                        metrics = get_regression_metrics(y_true, y_pred)
 
                 group_metrics[group_name] = {
                     'count': len(group_data),
@@ -292,7 +314,7 @@ class SHAPExplainability:
             'uncertainty_analysis': [
                 'Prediction confidence intervals not computed due to aggregate-only design',
                 'SHAP values provide relative importance but not absolute certainty',
-                'Feature interactions may not capture all nonlinear relationships',
+                'Pairwise SHAP interactions are disabled under interventional TreeExplainer',
                 'Model limitations should be validated with additional data sources'
             ]
         }
@@ -315,6 +337,8 @@ class SHAPExplainability:
                 'explanation_samples': 200,
                 'random_seed': self.random_state,
                 'feature_handling': 'original_names_and_onehot_encoded',
+                'feature_interactions_supported': self.FEATURE_INTERACTIONS_SUPPORTED,
+                'feature_interactions_note': self.FEATURE_INTERACTIONS_REASON,
                 'analysis_scope': 'aggregate_only',
                 'compliance': 'SHAP-based, TreeExplainer, aggregate-only, no individual predictions'
             }

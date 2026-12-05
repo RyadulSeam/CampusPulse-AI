@@ -10,8 +10,8 @@ CampusPulse AI is a rigorous, reproducible machine learning engineering project 
 
 ## 1. Project Overview & Research Objective
 
-- **Objective:** Build and evaluate robust baseline regression and classification models to predict student `Mental_Health_Score` (continuous) and `Stress_Level` (ordinal categorical).
-- **Dataset:** 5,000 student records covering demographics, daily platform usage hours, study hours, physical activity, sleep duration, and mental health indicators.
+- **Objective:** Build and evaluate robust regression and classification models to predict student `Mental_Health_Score` (continuous) and binary High Stress Risk (`Stress_Level` ordinal `>= 2`, i.e., `High` / `Very High` vs `Low` / `Medium`), without target leakage.
+- **Dataset:** 5,000 student records covering demographics, daily platform usage hours, study hours, physical activity, sleep duration, and self-reported mental health indicators.
 - **Responsible AI Mandate:** Strict adherence to non-clinical scope. All outputs provide population-level research insights only and are explicitly prohibited from being used for clinical diagnosis, individual student screening, or institutional decisions.
 
 ---
@@ -44,36 +44,58 @@ campuspulse-ai/
 
 ## 3. Environment Prerequisites
 
-- **Python:** 3.14.3
-- **Core Libraries:**
-  - `numpy` (v2.4.2)
-  - `pandas` (v3.0.0)
-  - `scikit-learn` (v1.9.0)
-  - `xgboost` (v3.3.0)
-  - `scipy` (v1.17.0)
-  - `streamlit` (v1.67.0)
+- **Python:** `>=3.10` (validated locally on Python `3.14.3` and configured for Python `3.13` in CI)
+- **Core Libraries:** See `pyproject.toml` for minimum constraints and `requirements.txt` for exact pinned versions (`numpy`, `pandas`, `scikit-learn`, `xgboost`, `scipy`, `fastapi`, `uvicorn`, `redis`, `cryptography`, `shap`, `streamlit`, `plotly`).
 
 ---
 
-## 4. Installation & Setup
+## 4. Installation, Artifact Provisioning & Setup
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/your-username/campuspulse-ai.git
-   cd campuspulse-ai
+   git clone https://github.com/RyadulSeam/CampusPulse-AI.git
+   cd CampusPulse-AI
    ```
 
-2. **Verify Environment:**
-   Ensure your Python environment (3.10+) meets the core library requirements specified in `pyproject.toml`.
+2. **Install package and dependencies:**
+   ```bash
+   python -m venv .venv
+   # Activate .venv, then:
+   pip install -e .[dev]
+   # Or install from built wheel:
+   # pip install dist/campuspulse_ai-1.0.0-py3-none-any.whl
+   ```
+
+3. **Model Artifact Provisioning (Required for `/model-info` & Dashboard Page 4 verification):**
+   Large `.joblib` model binaries are intentionally `.gitignore`d and excluded from source distributions.
+   - **Download & verify release artifacts (recommended on fresh clone once release assets are published):**
+     ```bash
+     python scripts/provision_artifacts.py
+     # Override mirror/release URL or verify local artifacts only:
+     # python scripts/provision_artifacts.py --base-url https://...
+     # python scripts/provision_artifacts.py --verify-only
+     ```
+   - **Or regenerate & hash locally (pinned `scikit-learn==1.9.0`, `joblib==1.5.3`):**
+     ```bash
+     python scripts/run_optimization.py      # Generates regression artifact
+     python scripts/retrain_classifier.py    # Generates leakage-free binary classifier artifact
+     python scripts/provision_artifact_manifest.py
+     ```
 
 ---
 
-## 5. Dashboard Execution
+## 5. Running the API & Dashboard
 
-The dashboard provides secure, aggregate-only analytics of the student wellbeing dataset.
+### Aggregate Analytics API
+```bash
+uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+Exposes `GET /`, `GET /health`, `GET /model-info`, and `POST /aggregate/stats` (prohibited individual prediction routes are permanently removed).
+
+### Streamlit Dashboard
+The dashboard provides aggregate-only analytics of the student wellbeing dataset:
 
 ```bash
-# Launch the dashboard
 streamlit run dashboard/app.py
 ```
 
@@ -81,7 +103,7 @@ streamlit run dashboard/app.py
 - **Page 1:** Executive Overview of wellbeing metrics.
 - **Page 2:** Digital behavior patterns and platform analytics.
 - **Page 3:** Lifestyle correlations (Sleep/Study/Physical Activity).
-- **Page 4:** Explainability (SHAP importance) and Responsible AI disclosures.
+- **Page 4:** Explainability (global SHAP importance) and Responsible AI disclosures. Loads verified `.joblib` artifacts matching `models/artifact_manifest.json` and fails closed with an unavailable notice (no silent runtime retraining) when artifacts are missing or mismatched.
 
 ---
 

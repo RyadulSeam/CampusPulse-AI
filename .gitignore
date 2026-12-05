@@ -78,8 +78,11 @@ models/*.pkl
 .DS_Store
 Thumbs.db
 
-# Environment files (secrets). Never commit real .env files.
-# .env.example is intentionally trackable as a template.
+# Environment files (secrets). Never commit real .env or private key files.
+# .env.example and models/artifact_manifest_public.pem are intentionally trackable.
 .env
 .env.*
 !.env.example
+*.key
+*private*.pem
+!models/artifact_manifest_public.pem

@@ -485,6 +485,23 @@ class RedisGovernanceState(GovernanceState):
                 break
 
 
+def _get_api_keys() -> set[str]:
+    keys: set[str] = set()
+    single = os.environ.get("CAMPUSPULSE_API_KEY", "").strip()
+    if single:
+        keys.add(single)
+    multi = os.environ.get("CAMPUSPULSE_API_KEYS", "")
+    for part in multi.split(","):
+        part = part.strip()
+        if part:
+            keys.add(part)
+    return keys
+
+
+def _auth_enabled() -> bool:
+    return bool(_get_api_keys())
+
+
 def _validate_production_auth() -> None:
     """Require at least one API key in production; fail closed otherwise.
 
@@ -855,23 +872,6 @@ def _enforce_query_governance(request: Request, payload: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _get_api_keys() -> set[str]:
-    keys: set[str] = set()
-    single = os.environ.get("CAMPUSPULSE_API_KEY", "").strip()
-    if single:
-        keys.add(single)
-    multi = os.environ.get("CAMPUSPULSE_API_KEYS", "")
-    for part in multi.split(","):
-        part = part.strip()
-        if part:
-            keys.add(part)
-    return keys
-
-
-def _auth_enabled() -> bool:
-    return bool(_get_api_keys())
-
-
 def _rate_limit_config() -> tuple[int, int]:
     try:
         max_requests = int(os.environ.get("CAMPUSPULSE_RATE_LIMIT_MAX", "60"))
@@ -1058,7 +1058,7 @@ async def _body_size_guard(request: Request, call_next):
             body += chunk
             if len(body) > MAX_BODY_BYTES:
                 return JSONResponse(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     content={"detail": "Request body too large."},
                 )
         # Cache the body so downstream handlers (e.g. request.json()) can read it
@@ -1194,7 +1194,7 @@ async def _validation_error_handler(request: Request, exc: RequestValidationErro
         safe_error = {k: v for k, v in e.items() if k not in ("ctx", "input")}
         errors.append(safe_error)
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         content={"detail": errors},
     )
 
@@ -1226,11 +1226,13 @@ def _sha256_of(path: Path) -> str:
 
 
 def _load_public_key():
-    if ARTIFACT_MANIFEST_PUBLIC_KEY_PATH is None:
+    if ARTIFACT_MANIFEST_PUBLIC_KEY_PATH is None or not HAS_CRYPTOGRAPHY:
         return None
-    with ARTIFACT_MANIFEST_PUBLIC_KEY_PATH.open("rb") as f:
-        pem_data = f.read()
-    return serialization.load_pem_public_key(pem_data)
+    try:
+        pem_data = ARTIFACT_MANIFEST_PUBLIC_KEY_PATH.read_bytes()
+        return serialization.load_pem_public_key(pem_data)
+    except Exception:
+        return None
 
 
 def _verify_manifest_signature(manifest_path: Path, public_key) -> tuple[bool, str]:
@@ -1275,19 +1277,15 @@ async def model_info():
             manifest = None
 
         if manifest:
-            if REQUIRE_SIGNATURE_ENFORCEMENT:
+            if REQUIRE_SIGNATURE_ENFORCEMENT or ARTIFACT_MANIFEST_PUBLIC_KEY_PATH is not None:
                 if _can_verify_signature():
                     pk = _load_public_key()
-                    verified, _ = _verify_manifest_signature(ARTIFACT_MANIFEST_PATH, pk)
-                    if verified:
-                        manifest_trusted = True
+                    if pk is not None:
+                        verified, _ = _verify_manifest_signature(ARTIFACT_MANIFEST_PATH, pk)
+                        if verified:
+                            manifest_trusted = True
             else:
-                if ARTIFACT_MANIFEST_PUBLIC_KEY_PATH is not None and not HAS_CRYPTOGRAPHY:
-                    # Signature enforcement is configured but cryptography is missing:
-                    # fail-closed — do not trust the manifest.
-                    manifest_trusted = False
-                else:
-                    manifest_trusted = True
+                manifest_trusted = True
 
     def get_status(path, key):
         if not path.exists():

@@ -49,9 +49,9 @@ This document catalogs the known limitations of CampusPulse AI's predictive mode
 | No uncertainty quantification | Tree ensemble provides point estimates only | No prediction intervals or confidence bands |
 
 ### Training Data Constraints
-- Limited sample size (~500 records)
-- Restricted geographic coverage (6 countries max)
-- Limited demographic representation (underrepresented groups suppressed)
+- Cross-sectional synthetic/self-reported dataset (`5,000` records total; `4,993` unique 11-feature profiles)
+- Restricted geographic coverage (`6` primary country buckets + `Other` categories)
+- Small demographic cohorts (`n < 5`) are suppressed under the privacy threshold
 - No clinical validation data
 
 ---
@@ -61,11 +61,11 @@ This document catalogs the known limitations of CampusPulse AI's predictive mode
 ### Confidence Intervals
 - **Status:** Not computed (aggregate-only design)
 - **Reason:** No individual predictions exposed, so per-prediction uncertainty is not applicable
-- **Alternative:** Aggregate error metrics (RMSE, MAE) reported per demographic group
+- **Alternative:** Aggregate error metrics (RMSE, MAE on raw `1–10` `Mental_Health_Score` units) reported per demographic group
 
 ### SHAP Value Uncertainty
 - SHAP values reflect model behavior, not ground truth
-- Interaction strength may be affected by correlated features
+- Pairwise SHAP feature interaction computation is explicitly disabled (`{}`) under interventional `TreeExplainer`
 - No bootstrapped confidence intervals on SHAP importance rankings
 - All SHAP-based findings are descriptive, not inferential
 

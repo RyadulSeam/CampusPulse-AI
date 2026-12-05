@@ -69,7 +69,7 @@ Per Responsible AI Framework §4:
 | Country | India | 35 | 0.63 | 0.60 | 0.54 | No |
 | Country | Other | 70 | 0.65 | 0.62 | 0.56 | No |
 
-*Note: Values are illustrative ranges from baseline analysis. Groups with < 5 records are suppressed per policy.*
+*Note: The tables above reflect illustrative baseline example figures. For verified post-leakage-remediation held-out test fairness metrics (`n = 1,000` test split, binary High Stress Risk classifier without `Stress_Level`), see `notebooks/CampusPulse_Complete_ML_Walkthrough_executed.ipynb` Chapter 12: Gender (`Female` n=479, Acc `0.9833`; `Male` n=521, Acc `0.9827`), Academic Level (`Graduate` n=190, Acc `0.9947`; `High School` n=91, Acc `0.9890`; `Undergraduate` n=719, Acc `0.9791`), and Country (`30` active cohorts `n >= 5`, `44` cohorts `< 5` suppressed).*
 
 ---
 

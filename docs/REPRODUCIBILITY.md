@@ -2,8 +2,8 @@
 
 ## Environment Verification
 CampusPulse AI is engineered to be fully reproducible across environments using the following stack:
-- **Python:** 3.14.3
-- **Platform:** OS-independent execution (tested on Windows/Linux/macOS) via portable path resolution and centralized virtual environment requirements (`pyproject.toml`).
+- **Python:** `>=3.10` per `pyproject.toml` (validated locally on Python `3.14.3`; targeted for `3.13` in CI and Render Blueprint).
+- **Platform & Dependencies:** OS-independent execution via portable path resolution, runtime bounds in `pyproject.toml` (`[project.optional-dependencies].dev` separates test tooling), and exact tested runtime constraints in `requirements.txt` (including `scikit-learn==1.9.0`, `joblib==1.5.3`, `numpy==2.4.2` matching saved `.joblib` pipelines). Use `pip install -c requirements.txt -e .[dev]` when strict pickle version parity is desired.
 
 ## Model Reproducibility
 - **Seed Management:** All experiments utilize a fixed `random_state=42` across data splitting, preprocessing, and model training phases to ensure deterministic model generation.
@@ -16,13 +16,13 @@ CampusPulse AI is engineered to be fully reproducible across environments using 
 - **Privacy Suppression:** Automated suppression (`n < 5`) is enforced at the rendering layer to prevent demographic cohort re-identification.
 
 ## Workflow Execution
-To reproduce all experiment and validation results:
+To provision artifacts or reproduce all experiment and validation results:
 ```bash
-# Execute full validation pipeline
-python scripts/run_model_validation.py
+# Provision & verify release model artifacts on a fresh clone
+python scripts/provision_artifacts.py --verify-only
 
-# Re-run visual QA audit
-# (Requires browser-automation environment; see visual_qa.py)
+# Or execute full validation pipeline locally
+python scripts/run_model_validation.py
 ```
 
 ## Documentation Inventory

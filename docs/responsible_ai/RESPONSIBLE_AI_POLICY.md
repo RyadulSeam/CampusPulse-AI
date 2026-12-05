@@ -19,7 +19,7 @@ This policy applies to all personnel, researchers, developers, and operators wor
 
 **Covered models:**
 - CampusPulse-MH-Regression-v1 (ExtraTreesRegressor — Mental Health Score)
-- CampusPulse-Stress-Classification-v1 (ExtraTreesClassifier — Stress Level)
+- CampusPulse-Stress-Classification-v1 (ExtraTreesClassifier — High Stress Risk, binary: High/Very High vs Low/Medium)
 
 **Covered artifacts:**
 - Trained model artifacts
@@ -71,7 +71,7 @@ The following uses are strictly prohibited and will not be enabled under any cir
 |-------------|---------------|--------|
 | TreeExplainer with interventional perturbation | `shap.TreeExplainer(feature_perturbation="interventional")` | Implemented |
 | Global feature importance via mean absolute SHAP | `compute_global_importance()` | Implemented |
-| Feature interaction analysis (4 pairs) | `compute_feature_interactions()` | Implemented |
+| Pairwise SHAP feature interactions | `compute_feature_interactions()` | Explicitly disabled (returns `{}` under interventional `TreeExplainer`) |
 | Deterministic random seed | `random_state=42` throughout | Implemented |
 | Aggregate-only output | No individual SHAP values exposed | Implemented |
 | 20 background samples | `_prepare_background_data(n_samples=20)` | Implemented |
@@ -87,6 +87,7 @@ The following uses are strictly prohibited and will not be enabled under any cir
 | Complementary suppression (L1) | Documented in FAIRNESS_ASSESSMENT.md | Implemented |
 | Regression metrics per group (R², RMSE, MAE) | `get_regression_metrics()` | Implemented |
 | Classification metrics per group (Accuracy, F1) | `get_classification_metrics()` | Implemented |
+| **Classification target leakage prevention** | Stress_Level excluded from classifier features; target binarized via stress_mapping ≥ 2 | **Implemented (Stage 8 fix)** |
 
 ### Artifact Integrity
 

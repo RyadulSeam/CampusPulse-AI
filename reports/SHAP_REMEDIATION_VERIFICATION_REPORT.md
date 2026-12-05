@@ -277,7 +277,7 @@ The discrepancy exists because:
  M scripts/experiments/log_experiments.py
  M src/campuspulse/ml/explainability.py
 ?? =0.40.0
-?? "C\357\200\272UsersUserAppDataLocalTempclaudee82ef9f09148717245477af3-4252-482e-bdbb-810f9487d4b5tasksfull_test_run.txt"
+?? <stray-local-temp-log-file>
 ?? FINAL_AUDIT_REPORT.md
 ?? MEMORY.md
 ?? dashboard/

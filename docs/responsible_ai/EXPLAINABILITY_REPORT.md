@@ -9,7 +9,7 @@
 
 ## Executive Summary
 
-This report documents the SHAP (SHapley Additive exPlanations)-based explainability implementation for CampusPulse AI's ExtraTrees models. The analysis is **aggregate-only**, providing population-level feature importance, feature interactions, and demographic fairness assessment without exposing individual student predictions or SHAP values.
+This report documents the SHAP (SHapley Additive exPlanations)-based explainability implementation for CampusPulse AI's ExtraTrees models. The analysis is **aggregate-only**, providing population-level feature importance and demographic fairness assessment without exposing individual student predictions or SHAP values. Pairwise SHAP interactions are explicitly disabled under interventional `TreeExplainer` (see below).
 
 ---
 
@@ -79,25 +79,14 @@ Across 200 explanation samples using interventional perturbation.
 
 ## Feature Interaction Analysis
 
-### Method
-Interaction strength computed using SHAP interaction values:
-```
-interaction[f1, f2] = mean(|SHAP_interaction_values[f1, f2]|)
-```
+### Status: Explicitly Disabled (`feature_interactions_supported = False`)
 
-### Analyzed Pairs
-
-| Pair | Interaction Strength | Interpretation |
-|------|---------------------|----------------|
-| Gender × Stress Level | Low-Moderate | Suggests usage-stress relationship varies by gender at population level |
-| Academic Level × Primary Purpose | Moderate | Usage patterns correlate with academic stage and purpose |
-| Country × Most Used Platform | Moderate | Platform preference varies by region/country |
-| Platform × Primary Purpose | High | Platform choice strongly associated with usage purpose |
+SHAP's C++ `TreeExplainer` with `feature_perturbation="interventional"` does **not** support `shap_interaction_values()` (`FEATURE_DEPENDENCE::independent does not support interactions`), and switching to `tree_path_dependent` across 200 unlimited-depth ExtraTrees trees is computationally intractable for interactive execution. Accordingly, `SHAPExplainability.compute_feature_interactions()` explicitly avoids invoking `shap_interaction_values()`, returns `{}` safely, and discloses `feature_interactions_supported = False` in `generate_explanation_report()`.
 
 ### Caveats
-- Interaction strength indicates statistical association, **not causation**
-- Correlated features may produce spurious interaction signals
-- Analysis is aggregate-only; individual-level interactions cannot be inferred
+- Global mean absolute SHAP values reflect marginal associations, **not causation**
+- Multicollinearity among correlated features remains a known limitation
+- No individual-level attribution or interaction estimates are generated
 - All findings use descriptive, non-causal language per Responsible AI Framework
 
 ---
@@ -114,15 +103,13 @@ interaction[f1, f2] = mean(|SHAP_interaction_values[f1, f2]|)
 - Groups < 5 records: Suppressed with explicit notation
 - Complementary suppression applied across dimensions
 
-### Fairness Metrics
+### Fairness Metrics (Illustrative Format; Metrics Scaled to `1–10` `Mental_Health_Score` Units)
 
 | Group | Count | R² | RMSE | MAE | Suppressed |
 |-------|-------|-----|------|-----|------------|
-| Gender=Male | 210 | 0.44 | 8.8 | 7.1 | No |
-| Gender=Female | 260 | 0.41 | 9.1 | 7.4 | No |
-| Gender=Other | 30 | 0.38 | 9.5 | 7.8 | No |
+| Cohort A | — | See `FAIRNESS_ASSESSMENT.md` | — | — | No |
 
-*Note: Values are illustrative ranges. Groups with < 5 records are suppressed per policy.*
+*Note: Exact cohort fairness tables with `n < 5` suppression are documented in [FAIRNESS_ASSESSMENT.md](FAIRNESS_ASSESSMENT.md).*
 
 ### Findings
 - Error rates vary modestly across demographic groups
@@ -151,7 +138,7 @@ See [FAIRNESS_ASSESSMENT.md](FAIRNESS_ASSESSMENT.md) for complete fairness resul
 ### Uncertainty Analysis
 - Prediction confidence intervals not computed (aggregate-only design)
 - SHAP values reflect model behavior, not ground truth
-- Feature interactions may not capture all nonlinear relationships
+- Pairwise SHAP interactions are disabled under interventional `TreeExplainer` (`feature_interactions_supported = False`)
 - Model should be validated against additional data sources before deployment
 
 See [MODEL_LIMITATIONS.md](MODEL_LIMITATIONS.md) for complete limitations analysis.

@@ -47,9 +47,15 @@ Returns service status, auth status, and artifact presence flags. Public.
 Does not expose filesystem paths.
 
 ### `GET /model-info` — Model metadata
-Returns model names, versions, algorithms, targets, evaluation metrics,
-experiment registry IDs (EXP-REG-008, EXP-CLS-007), artifact presence, and
-SHA-256 checksums for out-of-band integrity verification. Public.
+Returns experiment registry IDs (`EXP-REG-008`, `EXP-CLS-007`), artifact presence,
+SHA-256 checksums for out-of-band integrity verification, and verification
+status (`verified` / `mismatch` / `unavailable`). The `classification.classes`
+field reports the 4 raw `Stress_Level` categories (`["Low", "Medium", "High", "Very High"]`)
+tracked by `/aggregate/stats`, while the Stage 8 classification artifact predicts
+binary High Stress Risk (`Stress_Level` ordinal `>= 2`). Public.
+Note: `models/*.joblib` binaries are `.gitignore`d; in a fresh clone without
+provisioned artifacts, `/model-info` reports `artifact_present: false` and
+`artifact_status: "unavailable"`.
 
 ### `POST /aggregate/stats` — Aggregate descriptive statistics
 **Auth required** (when configured). **Rate limited.**

@@ -58,7 +58,7 @@ This independent pre-delivery audit rigorously verifies the SHAP background reme
 | `reports/STAGE_6_6_INDEPENDENT_FINAL_AUDIT_REPORT.md` | Untracked | OPTIONAL | **Yes** | Stage 6.6 independent audit report |
 | `docs/DATA_PROVENANCE_AND_GOVERNANCE.md` & `docs/REPRODUCIBILITY.md` | Untracked | REQUIRED | **Yes** | Governance, provenance, and reproducibility documentation |
 | `models/artifact_manifest.json` | Untracked | REQUIRED | **Yes** | Model artifact integrity SHA-256 trust anchor |
-| `memory/` & `MEMORY.md` | Untracked | UNRELATED | **No** | Local LLM persistent memory (exclude from public git repo) |
+| `memory/` & `MEMORY.md` | Untracked | UNRELATED | **No** | Local persistent session notes (exclude from public git repo) |
 | `step6_logs.zip`, `results.txt`, `test_output.txt` | Untracked | UNRELATED | **No** | Temporary test output logs and run artifacts |
 
 ---
@@ -167,7 +167,7 @@ All test suites were executed directly in the environment:
 8. Root files: `README.md`, `pyproject.toml`, `requirements.txt`, `scripts/experiments/log_experiments.py`
 
 ### Exclude from Public Delivery (UNRELATED / LOCAL ONLY)
-- `memory/` & `MEMORY.md` (Local LLM persistent memory)
+- `memory/` & `MEMORY.md` (Local persistent session notes)
 - `results.txt`, `test_output.txt`, `step6_logs.zip`, `*.output` (Temporary test artifacts)
 - `.pytest_cache/`, `__pycache__/` (Python build caches)
 

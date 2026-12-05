@@ -810,6 +810,59 @@ def test_secret_not_in_logs(auth_client, caplog):
             headers=AUTH,
         )
     assert TEST_KEY not in caplog.text
+def test_model_info_unavailable_when_manifest_signature_invalid(
+    monkeypatch, tmp_path
+):
+    """An invalid manifest signature must never be trusted by /model-info."""
+    import api.main as main
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.hazmat.primitives import serialization
+
+    # Create a synthetic artifact.
+    artifact = tmp_path / "regression.joblib"
+    artifact.write_bytes(b"synthetic-artifact-bytes")
+
+    # Create a manifest containing a deliberately incorrect hash.
+    manifest = {"regression": {"sha256": "0" * 64}}
+    manifest_path = tmp_path / "artifact_manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    # Generate a temporary public/private key pair.
+    private_key = rsa.generate_private_key(
+        public_exponent=65537,
+        key_size=2048,
+    )
+
+    public_pem = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+
+    public_key_path = tmp_path / "manifest_pub.pem"
+    public_key_path.write_bytes(public_pem)
+
+    # Deliberately provide an invalid detached signature.
+    signature_path = manifest_path.with_suffix(".json.sig")
+    signature_path.write_bytes(b"invalid-signature-bytes")
+
+    # Configure the API to use these isolated test fixtures.
+    monkeypatch.setattr(main, "ARTIFACT_MANIFEST_PATH", manifest_path)
+    monkeypatch.setattr(
+        main, "ARTIFACT_MANIFEST_PUBLIC_KEY_PATH", public_key_path
+    )
+    monkeypatch.setattr(main, "REGRESSION_MODEL_PATH", artifact)
+
+    with TestClient(app, raise_server_exceptions=False) as c:
+        response = c.get("/model-info")
+
+    assert response.status_code == 200
+
+    body = response.json()
+
+    # Invalid signature means the manifest must not be trusted.
+    assert body["regression"]["artifact_present"] is True
+    assert body["regression"]["artifact_status"] == "unavailable"
+    assert body["regression"]["artifact_expected_sha256"] is None
 def test_model_info_unavailable_when_signature_enforcement_configured_but_no_cryptography(monkeypatch, tmp_path):
     """L3: When signature enforcement is configured but `cryptography` is missing,
     verification is "unavailable" (fail-closed)."""

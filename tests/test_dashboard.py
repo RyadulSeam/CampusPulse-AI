@@ -721,3 +721,216 @@ def test_app_page_config_valid_arguments():
     assert "initial_sidebar_state" in source, "st.set_page_config should use 'initial_sidebar_state', not 'initial_sidebar'"
     # Verify the invalid argument is NOT present
     assert "initial_sidebar=" not in source or "initial_sidebar_state" in source, "Invalid argument 'initial_sidebar' found in st.set_page_config"
+
+
+def test_page4_verified_artifacts_canonical_metrics():
+    """Page 4 evaluates verified artifacts without retraining and matches canonical clf accuracy (0.983)."""
+    page = render_explainability()
+    assert page["artifact_status"]["regression"] == "verified"
+    assert page["artifact_status"]["classification"] == "verified"
+    assert page["clf_metrics"]["accuracy"] == pytest.approx(0.983, abs=1e-6)
+    assert page["reg_metrics"]["r2"] == pytest.approx(0.9437, abs=5e-4)
+
+
+def test_page4_missing_artifacts_fails_closed_without_training(tmp_path, monkeypatch):
+    """When artifacts are missing, Page 4 reports unavailable and must never train replacement models."""
+    from sklearn.ensemble import ExtraTreesClassifier, ExtraTreesRegressor
+
+    def fail_fit(*args, **kwargs):
+        raise AssertionError("Page 4 must never train models when artifacts are missing")
+
+    monkeypatch.setattr(ExtraTreesRegressor, "fit", fail_fit)
+    monkeypatch.setattr(ExtraTreesClassifier, "fit", fail_fit)
+
+    page = render_explainability(models_dir=tmp_path)
+    assert page["artifact_status"]["regression"] == "unavailable"
+    assert page["artifact_status"]["classification"] == "unavailable"
+    assert page["regression_sha"] is None
+    assert page["classification_sha"] is None
+    assert page["reg_metrics"] == {"r2": None, "rmse": None, "mae": None}
+    assert page["clf_metrics"] == {"accuracy": None, "f1_weighted": None, "f1_macro": None}
+    assert page["global_importance"] == {}
+    assert "provision_artifacts.py" in page["artifact_status"]["status_message"]
+
+
+def test_page4_tampered_artifact_fails_closed_with_mismatch(tmp_path, monkeypatch):
+    """When an artifact SHA-256 mismatches the manifest, Page 4 refuses joblib.load and reports mismatch."""
+    import json
+    import joblib
+
+    manifest_path = tmp_path / "artifact_manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "regression": {"sha256": "a" * 64},
+                "classification": {"sha256": "b" * 64},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "extra_trees_regressor.joblib").write_bytes(b"corrupted-regressor")
+    (tmp_path / "extra_trees_classifier.joblib").write_bytes(b"corrupted-classifier")
+
+    def fail_load(*args, **kwargs):
+        raise AssertionError("joblib.load must not be called on hash-mismatched artifacts")
+
+    monkeypatch.setattr(joblib, "load", fail_load)
+
+    page = render_explainability(models_dir=tmp_path, manifest_path=manifest_path)
+    assert page["artifact_status"]["regression"] == "mismatch"
+    assert page["artifact_status"]["classification"] == "mismatch"
+    assert page["regression_sha"] is None
+    assert page["classification_sha"] is None
+    assert page["reg_metrics"] == {"r2": None, "rmse": None, "mae": None}
+    assert page["clf_metrics"] == {"accuracy": None, "f1_weighted": None, "f1_macro": None}
+
+
+def test_pages_1_to_3_work_without_model_binaries(tmp_path, monkeypatch):
+    """Pages 1-3 must operate normally even when models directory has zero .joblib binaries."""
+    monkeypatch.setenv("CAMPUSPULSE_MODELS_DIR", str(tmp_path))
+    p1 = render_executive_overview()
+    p2 = render_digital_behaviour()
+    p3 = render_lifestyle_wellbeing()
+    assert p1["total_records"] == 5000
+    assert p2["fig_platform"] is not None
+    assert p3["fig_sleep"] is not None
+
+
+def test_page4_lazy_provisioning_downloads_verified_models_once(tmp_path, monkeypatch):
+    """Page 4 lazily fetches verified signed artifacts when absent and skips redownloading on reruns."""
+    import hashlib
+    import json
+    import shutil
+    import threading
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import dashboard.page4_explainability as p4_mod
+    from scripts.sign_artifact_manifest import sign_manifest
+
+    src_models = Path(__file__).resolve().parents[1] / "models"
+    reg_src = src_models / "extra_trees_regressor.joblib"
+    clf_src = src_models / "extra_trees_classifier.joblib"
+
+    serve_dir = tmp_path / "release_assets"
+    serve_dir.mkdir()
+    shutil.copy2(reg_src, serve_dir / "extra_trees_regressor.joblib")
+    shutil.copy2(clf_src, serve_dir / "extra_trees_classifier.joblib")
+
+    models_dir = tmp_path / "cloud_models"
+    models_dir.mkdir()
+    manifest_path = models_dir / "artifact_manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "regression": {"sha256": hashlib.sha256(reg_src.read_bytes()).hexdigest()},
+                "classification": {"sha256": hashlib.sha256(clf_src.read_bytes()).hexdigest()},
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    pub_path = models_dir / "artifact_manifest_public.pem"
+    sign_manifest(
+        manifest_path=manifest_path,
+        private_key_path=tmp_path / "keys" / "priv.pem",
+        public_key_path=pub_path,
+        verify_binaries=False,
+        allow_in_repo_private_for_test=True,
+    )
+
+    class QuietHandler(SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=str(serve_dir)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setenv("CAMPUSPULSE_ARTIFACTS_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+        page = render_explainability(
+            models_dir=models_dir,
+            manifest_path=manifest_path,
+            public_key_path=pub_path,
+            auto_provision=True,
+        )
+        assert page["artifact_status"]["regression"] == "verified"
+        assert page["artifact_status"]["classification"] == "verified"
+        assert page["artifact_status"]["signature_enforced"] is True
+        assert page["clf_metrics"]["accuracy"] == pytest.approx(0.983, abs=1e-6)
+
+        # Second invocation finds verified local artifacts and makes zero HTTP calls even if provisioner fails
+        monkeypatch.setattr(
+            p4_mod,
+            "provision_artifacts",
+            lambda **kw: (_ for _ in ()).throw(AssertionError("Should not re-download verified artifacts")),
+        )
+        page2 = render_explainability(
+            models_dir=models_dir,
+            manifest_path=manifest_path,
+            public_key_path=pub_path,
+            auto_provision=True,
+        )
+        assert page2["artifact_status"]["regression"] == "verified"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_page4_lazy_provisioning_fails_closed_and_caches_failure(tmp_path, monkeypatch):
+    """If remote provisioning fails, Page 4 fails closed cleanly and avoids repeated retries."""
+    import json
+    import dashboard.page4_explainability as p4_mod
+    from scripts.sign_artifact_manifest import sign_manifest
+
+    models_dir = tmp_path / "fail_models"
+    models_dir.mkdir()
+    manifest_path = models_dir / "artifact_manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "regression": {"sha256": "a" * 64},
+                "classification": {"sha256": "b" * 64},
+            }
+        ),
+        encoding="utf-8",
+    )
+    pub_path = models_dir / "artifact_manifest_public.pem"
+    sign_manifest(
+        manifest_path=manifest_path,
+        private_key_path=tmp_path / "keys" / "priv.pem",
+        public_key_path=pub_path,
+        verify_binaries=False,
+        allow_in_repo_private_for_test=True,
+    )
+
+    calls = 0
+
+    def fake_provision(**kwargs):
+        nonlocal calls
+        calls += 1
+        return 1
+
+    monkeypatch.setattr(p4_mod, "provision_artifacts", fake_provision)
+    monkeypatch.setenv("CAMPUSPULSE_ARTIFACTS_BASE_URL", "https://example.invalid/fail-cache-test")
+
+    p1 = render_explainability(
+        models_dir=models_dir,
+        manifest_path=manifest_path,
+        public_key_path=pub_path,
+        auto_provision=True,
+    )
+    p2 = render_explainability(
+        models_dir=models_dir,
+        manifest_path=manifest_path,
+        public_key_path=pub_path,
+        auto_provision=True,
+    )
+    assert calls == 1
+    assert p1["artifact_status"]["regression"] == "unavailable"
+    assert p2["artifact_status"]["regression"] == "unavailable"
+    assert p1["reg_metrics"]["r2"] is None
+    assert p1["clf_metrics"]["accuracy"] is None

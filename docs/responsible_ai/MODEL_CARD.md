@@ -15,7 +15,7 @@
 
 ### Model Type
 - **Regression:** Ensemble tree-based regressor for predicting Mental Health Score (continuous)
-- **Classification:** Ensemble tree-based classifier for predicting Stress Level (categorical: Low, Medium, High, Very High)
+- **Classification:** Ensemble tree-based classifier for predicting High Stress Risk (binary: High/Very High vs Low/Medium)
 
 ### Training Date
 - **Phase 4.5 Experiments:** 2026-11-15 to 2026-11-30
@@ -64,43 +64,49 @@ Pipeline:
 ### Features Used
 
 **Numeric Features (StandardScaler):**
-- Age
-- Daily_Usage_Hours
-- Study_Hours_Per_Week
-- Sleep_Hours_Per_Night
-- Physical_Activity_Hours_Per_Week
+- `Age`
+- `Avg_Daily_Usage_Hours`
+- `Daily_Unlocks`
+- `Study_Hours`
+- `Physical_Activity_Hours`
+- `Sleep_Hours_Per_Night`
 
 **Categorical Features (OneHotEncoder):**
-- Gender (Male, Female, Other/Non-binary)
-- Academic_Level (Undergraduate, Graduate, High School, Other)
-- Country (US, UK, Canada, Australia, India, Other)
-- Most_Used_Platform (Instagram, TikTok, YouTube, Snapchat, WhatsApp, Other)
-- Primary_Purpose (Entertainment, Social Connection, Academic, News/Information, Other)
-- Stress_Level (Low, Medium, High, Very High) — classification target only
+- `Gender`
+- `Country`
+- `Academic_Level`
+- `Most_Used_Platform`
+- `Purpose_Of_Use`
+
+**Note on `Stress_Level`:** `Stress_Level` may be included as a categorical predictor for regression (`Mental_Health_Score`), and is **strictly excluded** from classification features to prevent target leakage. The classification target is binary High Stress Risk (`High` / `Very High` = `1`, `Low` / `Medium` = `0`; ordinal `>= 2`).
 
 ### Target Variables
-- **Regression:** Mental_Health_Score (continuous, 0-100 scale)
-- **Classification:** Stress_Level (categorical, 4 classes)
+- **Regression:** `Mental_Health_Score` (continuous on a raw `1–10` scale — **not** `0–100`; observed dataset range `3.6–9.4`, mean `6.2310`, std `1.2787`)
+- **Classification:** High Stress Risk (binary: `High`/`Very High` = `1`, `Low`/`Medium` = `0`; derived from `Stress_Level` ordinal mapping `>= 2`)
 
 ---
 
-## Performance Metrics
+## Performance Metrics (Held-Out 80/20 Split, `random_state=42`)
 
-### Regression Model (Mental Health Score)
-| Metric | Value | Confidence |
-|--------|-------|------------|
-| R² | ~0.42-0.48 | Moderate |
-| RMSE | ~8.5-9.2 | Moderate |
-| MAE | ~6.8-7.4 | Moderate |
+*Scale note: Regression RMSE and MAE below are reported in raw `1–10` `Mental_Health_Score` units.*
 
-### Classification Model (Stress Level)
-| Metric | Value | Confidence |
-|--------|-------|------------|
-| Accuracy | ~0.68-0.72 | Moderate |
-| F1 (Weighted) | ~0.65-0.69 | Moderate |
-| F1 (Macro) | ~0.58-0.64 | Moderate |
+### Regression Model (`Mental_Health_Score`)
+| Metric | Value (Notebook w/ `Stress_Level`) | Value (Saved Artifact `EXP-REG-008`, 11 features) |
+|--------|------------------------------------|--------------------------------------------------|
+| R² | **0.9455** | **0.9437** (5-fold CV R² `0.9259`) |
+| RMSE (`1–10` units) | **0.3074** | **0.3124** |
+| MAE (`1–10` units) | **0.2182** | **0.2208** |
 
-*Note: Exact values depend on specific train/test split. See EXPERIMENT_REGISTRY for detailed results.*
+### Classification Model (Binary High Stress Risk — Post-Leakage Remediation)
+| Metric | Held-Out Test (`n = 1,000`) | 5-Fold Stratified CV (Train Only) | 5-Fold Duplicate-Aware `StratifiedGroupKFold` |
+|--------|-----------------------------|-----------------------------------|---------------------------------------------|
+| Accuracy | **0.9830** | **0.9668 ± 0.0088** | **0.9784 ± 0.0030** |
+| Precision (Weighted / Macro) | **0.9830 / 0.9837** | — | — |
+| Recall (Weighted / Macro) | **0.9830 / 0.9805** | — | — |
+| F1 (Weighted / Macro) | **0.9830 / 0.9820** | **0.9668 ± 0.0088** (weighted) | **0.9784 ± 0.0030 / 0.9772 ± 0.0032** |
+| ROC-AUC | **0.9986** | — | **0.9969 ± 0.0003** |
+
+*Note: Post-remediation metrics from `scripts/retrain_classifier.py` and `notebooks/CampusPulse_Complete_ML_Walkthrough_executed.ipynb` with `Stress_Level` strictly excluded from classifier inputs. Duplicate audit on the 5,000-row dataset found 2 extra full-row duplicates, 7 extra 11-feature duplicates (4,993 unique feature profiles), **0 conflicting ordinal or binary labels**, and `1/1000` held-out test feature overlap (`0.1%`). Per-fold `StratifiedGroupKFold` accuracies (`0` group overlap) are `[0.978, 0.984, 0.978, 0.977, 0.975]`.*
 
 ---
 
@@ -108,7 +114,7 @@ Pipeline:
 
 ### Implementation Details
 - **Explainer:** SHAP TreeExplainer with `feature_perturbation="interventional"`
-- **Background Dataset:** First 20 preprocessed samples
+- **Background Dataset:** 20 preprocessed training samples (`require_training_data=True` in pipeline usage)
 - **Explanation Samples:** 200 random samples
 - **Random Seed:** 42 (deterministic)
 - **Feature Names:** Original names preserved; OneHot-encoded columns mapped back
@@ -120,13 +126,7 @@ importance[feature] = mean(|SHAP_values[feature]|)
 ```
 
 ### Feature Interaction Analysis
-Analyzed for four specified pairs:
-1. Gender × Stress Level
-2. Academic Level × Primary Purpose
-3. Country × Most Used Platform
-4. Platform × Primary Purpose
-
-Interaction strength computed using SHAP interaction values.
+Pairwise SHAP interaction computation (`compute_feature_interactions()`) is **explicitly disabled** (`feature_interactions_supported = False`) when using `TreeExplainer(..., feature_perturbation="interventional")`, because SHAP's interventional explainer does not support `shap_interaction_values` and `tree_path_dependent` across 200 unlimited-depth trees is computationally intractable. The method safely returns `{}` without calling `shap_interaction_values`.
 
 ### Output Format
 All SHAP analysis produces **aggregate-only** results:
@@ -141,11 +141,10 @@ All SHAP analysis produces **aggregate-only** results:
 
 ### Source Dataset
 - **Name:** Student Social Media And Mental Health Impact
-- **Format:** CSV
-- **Records:** ~500 synthetic/student survey records
-- **Features:** 14 features + 2 targets
-- **Collection:** Educational research survey (synthetic/anonymized)
-- **License:** Educational/Research use
+- **Format:** CSV (`data/raw/Student Social Media And Mental Health Impact.csv`)
+- **Records:** 5,000 anonymized/synthetic student survey records
+- **Schema:** 13 columns (11 input features + 2 target columns: `Stress_Level`, `Mental_Health_Score`)
+- **Scope & Rights:** Educational/research use only; no external redistribution warranty is claimed beyond project tracking.
 
 ### Data Limitations
 See [MODEL_LIMITATIONS.md](MODEL_LIMITATIONS.md) for complete analysis:

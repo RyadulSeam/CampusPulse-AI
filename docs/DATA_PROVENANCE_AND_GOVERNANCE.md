@@ -1,37 +1,27 @@
 # Dataset Provenance and Governance
 
-## 1. Dataset Ownership & Collection
+## 1. Dataset Overview & Publication Scope
 
-**Ownership:** Dataset collected by Project Owner Ryadul Islam Seam. Explicitly tracked in Git per project authorization (see README.md, section 8).
+**Dataset File:** `data/raw/Student Social Media And Mental Health Impact.csv`
+- **Size & Checksum:** `398,996` bytes, SHA-256 `32b542a497c39389735710fb4e2f43bdf444af5d9bacde6289801d201b6bebd3`
+- **Dimensions:** `5,000` rows × `13` columns (`0` nulls; no student name, email, phone, or ID columns)
+- **Repository Inclusion:** Preserved and tracked directly in standard Git (**not** Git LFS) for inclusion in the project's public release per explicit owner decision.
 
-## 2. License & Redistribution
+## 2. Provenance Evidence & Documentation Limits
 
-**Code and Documentation:** Provided under project terms (see README.md, section 8).
+- **Documented Conflicting Notes:** Prior historical project notes contain differing descriptions of dataset origin:
+  - Early Phase 0/1 notes attributed dataset collection locally to the repository owner;
+  - `docs/data/DATA_LIMITATIONS.md` (§4.1) records *"Exact Kaggle dataset version not tracked; only local CSV file available"*;
+  - `docs/responsible_ai/MODEL_CARD.md` describes the records as anonymized/synthetic student survey data.
+- **Unverified Metadata Excluded from Claims:** No standalone third-party license file, upstream Kaggle URL, participant consent artifact, or IRB protocol document is attached inside this repository. Accordingly, this documentation states only verifiable file characteristics and refrains from claiming IRB oversight, participant consent records, or third-party licensing terms without external evidence.
 
-**Raw Dataset:** Collected by Project Owner Ryadul Islam Seam and explicitly tracked in Git per project authorization. Dataset availability must be verified before use (see README.md, section 4).
+## 3. Code & Dataset Licensing Distinction
 
-## 3. Provenance & Processing
+- **Software & Documentation:** Provided under the MIT License (`pyproject.toml`).
+- **Raw CSV Dataset:** Retained as tracked project data for reproducible analytics, testing, and research demonstrations alongside the codebase. Because third-party license metadata is not attached in-repo, no synthetic or external license warranty is fabricated here.
 
-- **Source:** Collected as part of CampusPulse AI research project.
-- **Date Collected:** 2026-12-01
-- **Provenance:** Documented in `docs/experiments/experiment_registry.csv` including experiment IDs, preprocessing versions, and artifact locations.
-- **Access:** Tracked via Git LFS to ensure integrity.
+## 4. Privacy & Responsible AI Controls
 
-## 4. Ethical Compliance
-
-- **Responsible AI Framework:** Implemented (see `docs/governance/RESPONSIBLE_AI.md`)
-- **Data Ethics:** Dataset collected under IRB/ethics oversight with participant consent for research use only.
-- **Privacy:** Personal data processed with aggregate-only analytics and suppression rules (`MIN_COHORT_SIZE = 5`).
-
-## 5. Reuse & Redistribution
-
-- **Research Use Only:** Dataset intended for academic/educational research under non-clinical scope.
-- **Attribution:** Required attribution to Ryadul Islam Seam and CampusPulse AI project.
-- **License Compatibility:** Compatible with open-source and academic licensing frameworks.
-- **Governance:** All distribution requires adherence to Responsible AI Framework (see `docs/governance/RESPONSIBLE_AI.md`).
-
-## 6. Limitation & Integrity
-
-- **Distribution:** Dataset available to authorized researchers meeting access requirements.
-- **Modifications:** All processing and modifications documented in `docs/experiments/experiment_registry.csv`.
-- **Integrity:** Git tracking ensures dataset integrity.
+- **Aggregate-Only Analytics:** API (`/aggregate/stats`) and Streamlit dashboard pages expose aggregate cohort statistics only (`docs/governance/RESPONSIBLE_AI.md`).
+- **Privacy Suppression:** Cohort suppression (`MIN_COHORT_SIZE = 5`) and complementary suppression apply across API responses and demographic fairness evaluations.
+- **Prohibited Uses:** Individual student screening, ranking, clinical diagnosis, or causal attribution from observational correlations remain strictly prohibited.

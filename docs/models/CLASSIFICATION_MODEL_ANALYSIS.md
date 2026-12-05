@@ -3,7 +3,9 @@
 **Version:** 1.0  
 **Date:** 2026-12-01  
 **Project Root:** `F:\CampusPulse-AI`  
-**Target Variable:** `Stress_Level` (Ordinal Categorical: Low, Medium, High, Very High)  
+**Target Variable:** `Stress_Level` (Ordinal Categorical: Low, Medium, High, Very High)
+
+**⚠️ NOTE (Stage 8 Update):** This analysis documents the original 4-class ordinal classification experiments. Stage 8 remediation (see `reports/CLASSIFICATION_RETRAINING_REPORT.md`) finalized the classification task as **binary High Stress Risk** (`High`/`Very High` = `1`, `Low`/`Medium` = `0`; ordinal `>= 2`) with `Stress_Level` strictly **excluded** from classifier inputs. Post-remediation held-out test metrics (`n = 1,000`, stratified 80/20 split, `random_state=42`): Accuracy = `0.9830`, Precision (weighted) = `0.9830`, Recall (weighted) = `0.9830`, F1 (weighted) = `0.9830`, F1 (macro) = `0.9820`, ROC-AUC = `0.9986` (`5`-fold CV Accuracy = `0.9668 ± 0.0088`). The historical tables below reflect earlier 4-class baseline experiments.
 
 ## 1. Executive Summary
 
