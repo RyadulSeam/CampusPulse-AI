@@ -94,10 +94,12 @@ class SHAPExplainability:
     def _get_explainer(self):
         """Lazily initialize the SHAP explainer."""
         if self.explainer is None:
-            background_data = self._prepare_background_data(n_samples=20)
+            # Pass background data so interventional perturbation is honored by SHAP.
+            # Without data=, SHAP 0.54.1 defaults to tree_path_dependent regardless of
+            # feature_perturbation="interventional" (see FutureWarning in SHAP 0.54.1).
             self.explainer = shap.TreeExplainer(
                 self.model,
-                data=background_data,
+                data=self._background_data,
                 feature_perturbation="interventional",
                 model_output="raw"
             )
@@ -118,6 +120,12 @@ class SHAPExplainability:
                         self.training_data.shape[0], size=min(n_samples, self.training_data.shape[0]), replace=False
                     )
                     background_data = self.training_data[indices]
+                elif self.require_training_data:
+                    raise ValueError(
+                        f"Strict training background data required: ndarray feature count "
+                        f"({self.training_data.shape[1]}) does not match expected "
+                        f"{n_features}."
+                    )
                 else:
                     background_data = np.zeros((n_samples, n_features))
             elif isinstance(self.training_data, pd.DataFrame):
@@ -140,18 +148,42 @@ class SHAPExplainability:
                                 X_transformed.shape[0], size=min(n_samples, X_transformed.shape[0]), replace=False
                             )
                             background_data = X_transformed[indices]
+                        elif self.require_training_data:
+                            raise ValueError(
+                                f"Strict training background data required: preprocessor output "
+                                f"feature count ({X_transformed.shape[1]}) does not match expected "
+                                f"{n_features}."
+                            )
                         else:
                             background_data = np.zeros((n_samples, n_features))
-                    except Exception:
+                    except Exception as exc:
+                        if self.require_training_data:
+                            raise ValueError(
+                                f"Strict training background data required: preprocessor transform "
+                                f"failed with {type(exc).__name__}: {exc}"
+                            ) from exc
                         background_data = np.zeros((n_samples, n_features))
+                    # Convert sparse matrices to dense for SHAP interventional compatibility
+                    if hasattr(background_data, "toarray"):
+                        background_data = background_data.toarray()
                 elif all(c in self.training_data.columns for c in self.feature_names):
                     rng = np.random.RandomState(self.random_state)
                     indices = rng.choice(
                         self.training_data.shape[0], size=min(n_samples, self.training_data.shape[0]), replace=False
                     )
                     background_data = self.training_data[self.feature_names].values[indices]
+                elif self.require_training_data:
+                    raise ValueError(
+                        "Strict training background data required: neither preprocessor raw "
+                        "columns nor SHAP feature names found in training_data."
+                    )
                 else:
                     background_data = np.zeros((n_samples, n_features))
+            elif self.require_training_data:
+                raise ValueError(
+                    f"Strict training background data required: unsupported training_data type "
+                    f"{type(self.training_data).__name__}."
+                )
             else:
                 background_data = np.zeros((n_samples, n_features))
         else:

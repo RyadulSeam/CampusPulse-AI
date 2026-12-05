@@ -45,7 +45,7 @@ jobs:
           CAMPUSPULSE_REDIS_URL: redis://localhost:6379/0
         run: |
           set +e
-          python -m pytest tests/ -v --tb=short --junit-xml=pytest-report.xml > test_output.txt 2>&1
+          python -m pytest tests/ -v -m "not release_artifacts" --tb=short --junit-xml=pytest-report.xml > test_output.txt 2>&1
           TEST_EXIT=$?
           set -e
 

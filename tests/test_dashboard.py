@@ -251,6 +251,7 @@ def test_page4_disclaimer_present(df):
     assert "research" in page["disclaimer"].lower()
 
 
+@pytest.mark.release_artifacts
 def test_page4_checksums_present(df):
     page = render_explainability()
     assert page["regression_sha"] is not None
@@ -530,6 +531,7 @@ def test_page4_responsible_ai_disclaimer():
     assert "rank" in disclaimer
 
 
+@pytest.mark.release_artifacts
 def test_page4_model_checksums_verified():
     """Test Page 4 includes SHA256 checksums for model artifacts."""
     page = render_explainability()
@@ -723,6 +725,7 @@ def test_app_page_config_valid_arguments():
     assert "initial_sidebar=" not in source or "initial_sidebar_state" in source, "Invalid argument 'initial_sidebar' found in st.set_page_config"
 
 
+@pytest.mark.release_artifacts
 def test_page4_verified_artifacts_canonical_metrics():
     """Page 4 evaluates verified artifacts without retraining and matches canonical clf accuracy (0.983)."""
     page = render_explainability()
@@ -798,24 +801,59 @@ def test_pages_1_to_3_work_without_model_binaries(tmp_path, monkeypatch):
 
 
 def test_page4_lazy_provisioning_downloads_verified_models_once(tmp_path, monkeypatch):
-    """Page 4 lazily fetches verified signed artifacts when absent and skips redownloading on reruns."""
+    """Page 4 downloads and verifies synthetic signed artifacts once, without release binaries."""
     import hashlib
     import json
-    import shutil
     import threading
     from functools import partial
     from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    import joblib
     import dashboard.page4_explainability as p4_mod
     from scripts.sign_artifact_manifest import sign_manifest
+    from sklearn.compose import ColumnTransformer
+    from sklearn.ensemble import ExtraTreesClassifier, ExtraTreesRegressor
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-    src_models = Path(__file__).resolve().parents[1] / "models"
-    reg_src = src_models / "extra_trees_regressor.joblib"
-    clf_src = src_models / "extra_trees_classifier.joblib"
+    # Build small deterministic test-only pipelines from the project dataset.
+    df = p4_mod.load_data()
+    feature_cols = p4_mod.NUMERIC_FEATURES + p4_mod.CATEGORICAL_FEATURES
+    X = df[feature_cols]
+    y_reg = df["Mental_Health_Score"]
+    y_clf = (df["Stress_Level"].map(p4_mod.STRESS_MAP) >= 2).astype(int)
+
+    def make_preprocessor():
+        return ColumnTransformer(
+            transformers=[
+                ("numeric", StandardScaler(), p4_mod.NUMERIC_FEATURES),
+                (
+                    "categorical",
+                    OneHotEncoder(handle_unknown="ignore"),
+                    p4_mod.CATEGORICAL_FEATURES,
+                ),
+            ]
+        )
+
+    reg_model = Pipeline([
+        ("preprocessor", make_preprocessor()),
+        ("model", ExtraTreesRegressor(n_estimators=8, max_depth=5, random_state=42)),
+    ])
+    clf_model = Pipeline([
+        ("preprocessor", make_preprocessor()),
+        ("model", ExtraTreesClassifier(
+            n_estimators=8, max_depth=5, random_state=42, class_weight="balanced"
+        )),
+    ])
+    reg_model.fit(X, y_reg)
+    clf_model.fit(X, y_clf)
 
     serve_dir = tmp_path / "release_assets"
     serve_dir.mkdir()
-    shutil.copy2(reg_src, serve_dir / "extra_trees_regressor.joblib")
-    shutil.copy2(clf_src, serve_dir / "extra_trees_classifier.joblib")
+    reg_src = serve_dir / "extra_trees_regressor.joblib"
+    clf_src = serve_dir / "extra_trees_classifier.joblib"
+    joblib.dump(reg_model, reg_src)
+    joblib.dump(clf_model, clf_src)
 
     models_dir = tmp_path / "cloud_models"
     models_dir.mkdir()
@@ -824,14 +862,18 @@ def test_page4_lazy_provisioning_downloads_verified_models_once(tmp_path, monkey
         json.dumps(
             {
                 "version": 1,
-                "regression": {"sha256": hashlib.sha256(reg_src.read_bytes()).hexdigest()},
-                "classification": {"sha256": hashlib.sha256(clf_src.read_bytes()).hexdigest()},
+                "regression": {
+                    "sha256": hashlib.sha256(reg_src.read_bytes()).hexdigest()
+                },
+                "classification": {
+                    "sha256": hashlib.sha256(clf_src.read_bytes()).hexdigest()
+                },
             },
             indent=2,
-        )
-        + "\n",
+        ) + "\n",
         encoding="utf-8",
     )
+
     pub_path = models_dir / "artifact_manifest_public.pem"
     sign_manifest(
         manifest_path=manifest_path,
@@ -845,11 +887,19 @@ def test_page4_lazy_provisioning_downloads_verified_models_once(tmp_path, monkey
         def log_message(self, format, *args):  # noqa: A002
             return
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(QuietHandler, directory=str(serve_dir)))
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        partial(QuietHandler, directory=str(serve_dir)),
+    )
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+
     try:
-        monkeypatch.setenv("CAMPUSPULSE_ARTIFACTS_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+        monkeypatch.setenv(
+            "CAMPUSPULSE_ARTIFACTS_BASE_URL",
+            f"http://127.0.0.1:{server.server_port}",
+        )
+
         page = render_explainability(
             models_dir=models_dir,
             manifest_path=manifest_path,
@@ -859,13 +909,22 @@ def test_page4_lazy_provisioning_downloads_verified_models_once(tmp_path, monkey
         assert page["artifact_status"]["regression"] == "verified"
         assert page["artifact_status"]["classification"] == "verified"
         assert page["artifact_status"]["signature_enforced"] is True
-        assert page["clf_metrics"]["accuracy"] == pytest.approx(0.983, abs=1e-6)
+        assert page["regression_sha"] == hashlib.sha256(reg_src.read_bytes()).hexdigest()
+        assert page["classification_sha"] == hashlib.sha256(clf_src.read_bytes()).hexdigest()
+        assert page["reg_metrics"]["r2"] is not None
+        assert 0.0 <= page["clf_metrics"]["accuracy"] <= 1.0
+        assert len(page["global_importance"]) == 138
+        assert page["fig_shap"] is not None
+        assert len(page["fig_shap"].data) > 0
+        assert page["fig_shap"].data[0].type == "bar"
 
-        # Second invocation finds verified local artifacts and makes zero HTTP calls even if provisioner fails
+        # Verified local artifacts must prevent any second provisioning attempt.
         monkeypatch.setattr(
             p4_mod,
             "provision_artifacts",
-            lambda **kw: (_ for _ in ()).throw(AssertionError("Should not re-download verified artifacts")),
+            lambda **kw: (_ for _ in ()).throw(
+                AssertionError("Should not re-download verified artifacts")
+            ),
         )
         page2 = render_explainability(
             models_dir=models_dir,
@@ -874,11 +933,10 @@ def test_page4_lazy_provisioning_downloads_verified_models_once(tmp_path, monkey
             auto_provision=True,
         )
         assert page2["artifact_status"]["regression"] == "verified"
+        assert page2["artifact_status"]["classification"] == "verified"
     finally:
         server.shutdown()
         server.server_close()
-
-
 def test_page4_lazy_provisioning_fails_closed_and_caches_failure(tmp_path, monkeypatch):
     """If remote provisioning fails, Page 4 fails closed cleanly and avoids repeated retries."""
     import json

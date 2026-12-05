@@ -44,3 +44,9 @@ dependencies = [
 dev = [
     "pytest>=8.0.0",
 ]
+
+
+[tool.pytest.ini_options]
+markers = [
+    "release_artifacts: tests requiring the real, locally provisioned release model binaries",
+]
