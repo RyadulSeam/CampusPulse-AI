@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: campuspulse-api
+    runtime: python
+    plan: free
+    region: oregon
+    buildCommand: pip install --no-cache-dir -c requirements.txt . && python scripts/provision_artifacts.py --require-signature --if-enabled
+    startCommand: uvicorn api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.2"
+      - key: CAMPUSPULSE_ENV
+        value: production
+      - key: CAMPUSPULSE_API_KEY
+        sync: false
+      - key: CAMPUSPULSE_ARTIFACT_MANIFEST_PUBLIC_KEY
+        value: models/artifact_manifest_public.pem
+      - key: CAMPUSPULSE_PROVISION_ARTIFACTS
+        value: "true"
+      - key: CAMPUSPULSE_ARTIFACTS_BASE_URL
+        sync: false
+      - key: CAMPUSPULSE_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: campuspulse-valkey
+          property: connectionString
+      - key: CAMPUSPULSE_RATE_LIMIT_BACKEND
+        value: auto
+      - key: CAMPUSPULSE_GOVERNANCE_BACKEND
+        value: auto
+      - key: CAMPUSPULSE_RATE_LIMIT_MAX
+        value: "60"
+      - key: CAMPUSPULSE_RATE_LIMIT_WINDOW
+        value: "60"
+      - key: CAMPUSPULSE_GOVERNANCE_QUERY_BUDGET
+        value: "1000"
+      - key: CAMPUSPULSE_GOVERNANCE_WINDOW_SECONDS
+        value: "3600"
+      - key: CAMPUSPULSE_CORS_ORIGINS
+        sync: false
+      - key: CAMPUSPULSE_TRUSTED_PROXIES
+        sync: false
+
+  - type: keyvalue
+    name: campuspulse-valkey
+    plan: free
+    region: oregon
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
