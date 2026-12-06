@@ -1,12 +1,9 @@
 # CampusPulse AI v1.0.0 — Release Checklist
 
-**Date:** 2026-12-03\
+**Date:** 2026-12-06\
 **Repository:** `https://github.com/RyadulSeam/CampusPulse-AI`\
-**Branch / Base HEAD:** `main` @ `71eeede9abf714cc141a5d48b9278ada4f4e1a7c` (uncommitted local updates pending authorization)\
-**Final Status:** **BLOCKED** for live release & cloud deployment (**PASS WITH LIMITATIONS** locally; blocked on:
-- `G15` CI push (PENDING)
-- `G16` release-asset provisioning (PENDING)
-)
+**Branch / Verified HEAD:** `main` @ `a9f2f46779932cc70a1f7d1c09ed64f7559f5a2d` (pushed; CI verified)\
+**Final Status:** **G15 PASS; G16 PASS; Overall Release Readiness: PASS WITH LIMITATIONS.** GitHub Release `v1.0.0` is published and both model artifacts have been provisioned and checksum-verified. **Render and Streamlit cloud deployment: NOT YET COMPLETED** (planned post-release activity).\
 
 ---
 
@@ -25,14 +22,14 @@
 | **G9** | Dashboard validation passes | **PASS WITH LIMITATIONS** | Page 4 loads verified artifacts only (fails closed without silent training; canonical `0.983` accuracy); `66/66` pass `tests/test_dashboard.py`; screenshots predate Stage 8 (`12/2/2026`). |
 | **G10** | SHAP pipeline integrity verified | **PASS WITH LIMITATIONS** | `TreeExplainer` (`interventional`, 20 training background samples, `random_state=42`) fixed; `compute_feature_interactions()` explicitly disabled (`{}`). |
 | **G11** | Complete notebook execution passes | **PASS** | `CampusPulse_Complete_ML_Walkthrough.ipynb` == `_executed.ipynb` (`37` cells, `18` code cells, `0` errors, SHA-256 `2a2977fa...`). (`reports/NOTEBOOK_ACCEPTANCE_REPORT.md`) |
-| **G12** | Full test suite passes, with skips explained | **PASS WITH LIMITATIONS** | Post-all-edits `.venv` pytest: `205 passed, 12 skipped, 0 failures` (`334.05s`); all `12` skips are real Redis tests (`localhost:6379` unavailable locally). (`reports/FINAL_TEST_AND_BUILD_VERIFICATION_REPORT.md`) |
+| **G12** | Full test suite passes, with skips explained (local pre-CI run) | **PASS WITH LIMITATIONS** | Post-all-edits `.venv` pytest: `205 passed, 12 skipped, 0 failures` (`334.05s`); all `12` skips are real Redis tests (`localhost:6379` unavailable locally). **This is the earlier local test run before G15 CI verification.** (`reports/FINAL_TEST_AND_BUILD_VERIFICATION_REPORT.md`) |
 | **G13** | Dependency and security audits completed | **PASS WITH LIMITATIONS** | `bandit` (`0` High/Medium; `2` Low `B404`/`B603` on static `run_model_validation.py`); `pip-audit` on synced `.venv` found `0` CVEs (`pip 26.3`, `cryptography 51.0.0`). |
 | **G14** | Packaging and clean installation pass | **PASS** | Wheel (`d599537f...`, `11,979` B) & sdist (`8dfb8c0c...`, `42,048` B) verified; `clean_venv` `pip check` clean & live `uvicorn` `/health` + `/model-info` OK. |
-| **G15** | CI configuration verified against current code | **PENDING** | `.github/workflows/ci.yml` updated to `pip install -c requirements.txt -e ".[dev]"` on Python `3.13` with `redis:7-alpine` and zero-skips gate (`223/223` tests); live Python `3.13` CI run blocked pending user-authorized commit/push. |
-| **G16** | Deployment artifact provisioning is documented and viable | **PENDING** | GitHub Release assets (`v1.0.0`, `$0`, no card) + `scripts/provision_artifacts.py` verified locally; live asset publication blocked pending user authorization. |
+| **G15** | CI configuration verified against current code | **PASS** | GitHub Actions run `47557440610` on commit `a9f2f46`: Python `3.13.18`, real Redis, `221 passed, 3 deselected, 0 skipped` in `100.97s`; 2 deprecation warnings. [CI run](https://github.com/RyadulSeam/CampusPulse-AI/actions/runs/47557440610). |
+| **G16** | Deployment artifact provisioning is documented and viable | **PASS** | Published GitHub Release `v1.0.0`; both `.joblib` assets downloaded using `scripts/provision_artifacts.py --require-signature --public-key models/artifact_manifest_public.pem --force`; SHA-256 verified: regressor `35f047b9...c3ca7e56`, classifier `31f6a9be...ab500ec4`. [Release](https://github.com/RyadulSeam/CampusPulse-AI/releases/tag/v1.0.0). |
 | **G17** | Deployment instructions match actual infrastructure | **PASS WITH LIMITATIONS** | `render.yaml`, `RENDER_DEPLOYMENT.md`, `STREAMLIT_DEPLOYMENT.md`, `ROLLBACK_RECOVERY_PROCEDURE.md`, `POST_RELEASE_MONITORING_PLAN.md` aligned; observability stack marked `PLANNED`. (`reports/DEPLOYMENT_READINESS_REPORT.md`) |
 | **G18** | Release documentation and rollback procedure verified | **PASS** | `RELEASE_NOTES_v1.0.0.md`, safe `git revert` rollback (no force-push), `PLANNED` monitoring plan, known issues, maintenance schedule, and `git_manifest.json` verified. |
-| **G19** | Final Git diff and workspace integrity verified | **PASS** | `git diff --check` exit `0`, no secrets tracked, unrelated/temp files preserved, no unauthorized Git/deployment actions performed. |
+| **G19** | Final Git diff and workspace integrity verified | **PASS** | `git diff --check` exit `0`, no secrets tracked, unrelated/temp files preserved, no unauthorized Git/deployment actions performed. **Note: `RELEASE_CHECKLIST.md` was reconciled after GitHub Release `v1.0.0` publication to reflect G15/G16 evidence.** |
 
 ---
 
@@ -53,7 +50,8 @@
 
 ---
 
-## 3. Pending User Authorization Actions
-1. Review proposed staging list in `drafts/git_manifest.json` and authorize `git commit` + `git push` to `main`.
-2. Confirm GitHub Actions CI run (`redis:7-alpine`, Python `3.13`, `223/223` zero-skip gate) passes on the pushed commit SHA (`G15`).
-3. Authorize `v1.0.0` tag and GitHub Release asset upload for `.joblib` artifacts (`G16`), then follow `docs/deployment/RENDER_DEPLOYMENT.md` and `docs/deployment/STREAMLIT_DEPLOYMENT.md`.
+## 3. Remaining Deployment and Post-Release Actions
+1. Configure and deploy the API/service using `docs/deployment/RENDER_DEPLOYMENT.md`.
+2. Deploy the Streamlit dashboard using `docs/deployment/STREAMLIT_DEPLOYMENT.md`.
+3. Complete the documented post-release health checks and monitoring setup. Observability infrastructure remains planned until actually configured.
+4. Keep the published release artifacts and their signed manifest intact; do not regenerate signing keys as part of routine deployment.
